@@ -104,6 +104,10 @@ public class VideoProcessResult implements Closeable {
         return rotation;
     }
 
+    public void setRotation(int rotation) {
+        this.rotation = rotation;
+    }
+
     public String getVideoStream() {
         return videoStream;
     }
@@ -130,9 +134,9 @@ public class VideoProcessResult implements Closeable {
 
         videoDuration = getDuration(info, "ID_LENGTH=");
         dimension = getDimension(info, "ID_VIDEO_WIDTH=", "ID_VIDEO_HEIGHT=");
-        videoStream = getVideoStream(info, false, false);
+        videoStream = getVideoStream(info, false);
         if (videoStream == null) {
-            videoStream = getVideoStream(info, true, false);
+            videoStream = getVideoStream(info, true);
         }
         rotation = getRotation(info, "_ROTATE=");
 
@@ -143,26 +147,6 @@ public class VideoProcessResult implements Closeable {
 
         getClipInfos(info);
 
-    }
-
-    public void setVideoInfoFFprobe(String info) throws Exception {
-        if (info == null)
-            return;
-
-        videoDuration = getDuration(info, "duration=");
-        dimension = getDimension(info, "coded_width=", "coded_height=");
-        videoStream = getVideoStream(info, false, true);
-        if (videoStream == null) {
-            videoStream = getVideoStream(info, true, true);
-        }
-        rotation = getRotation(info, "rotation=");
-
-        setFPS(getFPS(info, "avg_frame_rate="));
-        setBitRate(getBitRate(info, "bit_rate="));
-        setVideoFormat(getStringInfo(info, "codec_name"));
-        setVideoCodec(getStringInfo(info, "codec_long_name"));
-
-        getClipTags(info);
     }
 
     private void getClipInfos(String info) throws Exception {
@@ -187,21 +171,6 @@ public class VideoProcessResult implements Closeable {
             if (!value.isEmpty())
                 clipInfos.put(name, value);
             i++;
-        }
-    }
-
-    private void getClipTags(String info) throws Exception {
-        String nameKey = "TAG:";
-        int p1 = -1;
-        while (true) {
-            p1 = info.indexOf(nameKey, p1);
-            if (p1 == -1)
-                break;
-            int p2 = info.indexOf('\n', p1);
-            String[] nameValue = info.substring(p1 + nameKey.length(), p2).trim().split("=");
-
-            if (nameValue.length == 2) clipInfos.put(nameValue[0], nameValue[1]);
-            p1++;
         }
     }
 
@@ -283,8 +252,8 @@ public class VideoProcessResult implements Closeable {
         }
     }
 
-    private String getVideoStream(String info, boolean alt, boolean useFFprobe) throws Exception {
-        String s1 = useFFprobe ? "index=" : alt ? ", -vid " : "Video stream found, -vid ";
+    private String getVideoStream(String info, boolean alt) throws Exception {
+        String s1 = alt ? ", -vid " : "Video stream found, -vid ";
         int p1 = info.indexOf(s1);
         if (p1 < 0) {
             return null;
