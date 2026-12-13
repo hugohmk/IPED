@@ -2,10 +2,13 @@ package iped.engine.task.video;
 
 import static org.bytedeco.ffmpeg.global.avutil.AV_NOPTS_VALUE;
 
+import java.util.Arrays;
+
 /**
- * Result of a scan of the packets of the first video stream of a file, used to
- * get its real time range. Only the first and the last packets with a timestamp
- * are kept, besides the durations stored in the file.
+ * Result of a scan of the packets of a video stream, used to get its real time
+ * range and where its keyframes are. Only the first and the last packets with a
+ * timestamp are kept, besides the keyframes and the durations stored in the
+ * file.
  */
 class PacketScan {
 
@@ -21,6 +24,8 @@ class PacketScan {
     private double lastTimeBase;
     private double streamDuration = Double.NaN;
     private double formatDuration = Double.NaN;
+    private double[] keyframes = new double[16];
+    private int numKeyframes;
 
     /**
      * @param tailOnly
@@ -40,8 +45,10 @@ class PacketScan {
      *            0 if unknown.
      * @param timeBase
      *            unit of both, in seconds.
+     * @param keyframe
+     *            if the packet has a keyframe.
      */
-    void addPacket(long pts, long duration, double timeBase) {
+    void addPacket(long pts, long duration, double timeBase, boolean keyframe) {
         boolean hasTime = pts != AV_NOPTS_VALUE;
         if (packets++ == 0) {
             firstHasTime = hasTime;
@@ -54,6 +61,12 @@ class PacketScan {
             lastPts = pts;
             lastDuration = duration;
             lastTimeBase = timeBase;
+            if (keyframe) {
+                if (numKeyframes == keyframes.length) {
+                    keyframes = Arrays.copyOf(keyframes, numKeyframes * 2);
+                }
+                keyframes[numKeyframes++] = FFmpegVideo.seconds(pts, timeBase);
+            }
         }
     }
 
@@ -74,6 +87,18 @@ class PacketScan {
         this.timeout = timeout;
     }
 
+    boolean isTimeout() {
+        return timeout;
+    }
+
+    boolean isTailOnly() {
+        return tailOnly;
+    }
+
+    long getPackets() {
+        return packets;
+    }
+
     /**
      * @return the timestamp of the first packet of the video that has one, in
      *         seconds, or NaN if unknown.
@@ -83,7 +108,7 @@ class PacketScan {
         if (timedPackets == 0 || (tailOnly && !firstHasTime)) {
             return Double.NaN;
         }
-        return FFmpegProbe.seconds(firstPts, firstTimeBase);
+        return FFmpegVideo.seconds(firstPts, firstTimeBase);
     }
 
     /**
@@ -94,8 +119,8 @@ class PacketScan {
         if (timedPackets == 0) {
             return Double.NaN;
         }
-        double end = FFmpegProbe.seconds(lastPts, lastTimeBase);
-        return lastDuration == 0 ? end : end + FFmpegProbe.seconds(lastDuration, lastTimeBase);
+        double end = FFmpegVideo.seconds(lastPts, lastTimeBase);
+        return lastDuration == 0 ? end : end + FFmpegVideo.seconds(lastDuration, lastTimeBase);
     }
 
     /**
@@ -123,5 +148,18 @@ class PacketScan {
      */
     boolean hasNoTimestamps() {
         return !timeout && packets > 0 && timedPackets == 0;
+    }
+
+    /**
+     * @return the times of all the keyframes of the video, in seconds and in order,
+     *         or null if the whole video was not read.
+     */
+    double[] getKeyframes() {
+        if (tailOnly || timeout) {
+            return null;
+        }
+        double[] times = Arrays.copyOf(keyframes, numKeyframes);
+        Arrays.sort(times);
+        return times;
     }
 }

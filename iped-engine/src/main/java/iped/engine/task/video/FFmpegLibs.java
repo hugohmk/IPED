@@ -178,6 +178,14 @@ final class FFmpegLibs {
         return System.nanoTime() + timeout * 1000000L;
     }
 
+    /**
+     * Sets the deadline of the operation the thread is doing on the input it
+     * opened, from which the functions that read it fail.
+     */
+    static void setDeadline(long deadline) {
+        deadlines.get()[0] = deadline;
+    }
+
     static boolean isExpired(long deadline) {
         return System.nanoTime() - deadline > 0;
     }

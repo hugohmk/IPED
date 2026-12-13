@@ -1,44 +1,37 @@
 package iped.engine.task.video;
 
-import iped.utils.CharsetUtil;
 import java.awt.Color;
 import java.awt.Dimension;
 import java.awt.Graphics2D;
 import java.awt.RenderingHints;
 import java.awt.image.BufferedImage;
-import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
-import java.io.FileFilter;
 import java.io.IOException;
-import java.io.InputStream;
-import java.io.InputStreamReader;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
-import java.util.concurrent.TimeUnit;
 
-import javax.imageio.ImageIO;
 import javax.script.ScriptEngine;
 import javax.script.ScriptEngineManager;
 import javax.script.ScriptException;
 
-import iped.utils.IOUtil;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import iped.utils.ImageUtil;
 
 /**
  * Classe principal de geração de imagens com cenas extraídas de vídeos. Utiliza
- * o MPlayer para realização da extração de frames e na sequência monta uma
- * imagem única no layout especificado de linhas e colunas.
+ * as bibliotecas do FFmpeg, em processos auxiliares (ver {@link FFmpegHelper}),
+ * para a extração de frames e na sequência monta uma imagem única no layout
+ * especificado de linhas e colunas.
  *
  * @author Wladimir Leite
  */
 public class VideoThumbsMaker {
 
-    private static final boolean isWindows = System.getProperty("os.name").toLowerCase().startsWith("windows");
+    private static final Logger logger = LoggerFactory.getLogger(VideoThumbsMaker.class);
 
-    private String mplayer = "mplayer.exe"; //$NON-NLS-1$
     private Boolean videoThumbsOriginalDimension = false;
     private int maxDimensionSize = 1024;
     private int compression = 50;
@@ -46,419 +39,122 @@ public class VideoThumbsMaker {
     private ScriptEngine scriptEngine;
     private int timeoutProcess = 45000;
     private int timeoutInfo = 15000;
-    private int timeoutFirstCall = 300000;
     private boolean verbose = false;
-    private boolean firstCall = true;
-    private static final String prefix = "_vtm"; //$NON-NLS-1$
-    private int ignoreWaitKeyFrame;
-    private static final int maxLines = 20000;
-    // From this size on, only the first and the last packets of a video are read to get its time range
-    private static final long tailScanMinLength = 32L << 20;
+    private boolean keepFrames = false;
+    // The helper in use, killed if the processing is interrupted
+    private volatile FFmpegHelper current;
 
-    public String getVersion() {
-        List<String> cmds = new ArrayList<String>(Arrays.asList(new String[] { mplayer }));
-
-        ExecResult res = run(cmds.toArray(new String[0]), firstCall ? timeoutFirstCall : timeoutInfo, null);
-        if (res.exitCode != 0) {
-            return null;
-        }
-        String info = res.output;
-        if (info != null) {
-            if (info.indexOf("\n") > 0) { //$NON-NLS-1$
-                info = info.substring(0, info.indexOf("\n")); //$NON-NLS-1$
-            }
-            if (info.indexOf("MPlayer") < 0) { //$NON-NLS-1$
-                return null;
-            }
-        }
-
-        return info;
-    }
-
-    public VideoProcessResult getInfo(File inOrg, File tmp) throws Exception {
-        return createThumbs(inOrg, tmp, null, 0);
-    }
-
-    public VideoProcessResult createThumbs(File inOrg, File tmp, List<VideoThumbsOutputConfig> outs, int numFrames) throws Exception {
+    /**
+     * Extracts frames of a video and makes an image with them for each output.
+     */
+    public VideoProcessResult createThumbs(File in, List<VideoThumbsOutputConfig> outs) throws Exception {
 
         long start = System.currentTimeMillis();
-
-        File in = inOrg;
-        List<String> cmds = new ArrayList<String>(Arrays.asList(new String[] { mplayer, "-demuxer", "lavf", "-nosound", "-noautosub", //$NON-NLS-1$ //$NON-NLS-2$ //$NON-NLS-3$ //$NON-NLS-4$
-                "-noconsolecontrols", "-vo", "null", "-ao", "null", "-frames", "0", "-identify", in.getPath() })); //$NON-NLS-1$ //$NON-NLS-2$ //$NON-NLS-3$ //$NON-NLS-4$ //$NON-NLS-5$ //$NON-NLS-6$ //$NON-NLS-7$ //$NON-NLS-8$
-
-        File subTmp = new File(tmp, prefix + Thread.currentThread().threadId() + "_" + System.currentTimeMillis());
-        subTmp.mkdir();
-        subTmp.deleteOnExit();
-
-        VideoProcessResult result = new VideoProcessResult(subTmp);
-
-        boolean fixed = false;
-        File lnk = null;
-        File subTmpFile = null;
-        String videoStream = null;
-        for (int step = numFrames <= 0 ? 0 : 1; step <= 1; step++) {
-            if (step == 1) {
-                int pos = cmds.indexOf("-demuxer"); //$NON-NLS-1$
-                if (pos < 0) {
-                    continue;
-                }
-                cmds.remove(pos + 1);
-                cmds.remove(pos);
-            }
-            ExecResult res = run(cmds.toArray(new String[0]), firstCall ? timeoutFirstCall : timeoutInfo, null);
-            if (firstCall) {
-                firstCall = false;
-            }
-
-            String info = res.output;
-            if (step == 0 && info != null && info.indexOf("File not found") >= 0 && !fixed) { //$NON-NLS-1$
-                fixed = true;
-                String shortName = getShortName(inOrg);
-                if (shortName != null) {
-                    if (verbose) {
-                        System.err.println("Using short name = " + shortName); //$NON-NLS-1$
-                    }
-                    in = new File(inOrg.getParentFile(), shortName);
-                    cmds.set(cmds.size() - 1, in.getPath());
-                    step--;
-                    continue;
-                }
-                lnk = makeLink(inOrg, subTmp);
-                if (lnk != null) {
-                    if (verbose) {
-                        System.err.println("Using link = " + lnk); //$NON-NLS-1$
-                    }
-                    in = lnk;
-                    cmds.set(cmds.size() - 1, in.getPath());
-                    step--;
-                    continue;
-                }
-                if (inOrg.getAbsolutePath().length() > 256) {
-                    subTmpFile = File.createTempFile("_temp_video_", ".tmp", subTmp);
-                    subTmpFile.deleteOnExit();
-                    if (verbose) {
-                        System.err.println("Using temp file = " + subTmpFile); //$NON-NLS-1$
-                    }
-                    try {
-                        IOUtil.copyFileToPath(inOrg.toPath(), subTmpFile.toPath());
-                        in = subTmpFile;
-                        cmds.set(cmds.size() - 1, in.getPath());
-                        step--;
-                        continue;
-                    } catch (IOException e) {
-                        if (verbose) {
-                            System.err.println("Error copying to temp a file with long path: " + inOrg.toPath()); //$NON-NLS-1$
-                            e.printStackTrace();
-                        }
-                    }
-                }
-            }
-            if (info != null) {
-                result.setVideoInfo(info);
-                videoStream = result.getVideoStream();
-                if (numFrames > 0) {
-                    result.setVideoDuration(1);
-                }
-                if (result.getVideoDuration() > 0 && result.getDimension() != null) {
-                    break;
-                }
-            }
-        }
-        if (outs == null) {
-            return result;
-        }
-
-        // Uses the FFmpeg libraries as a fallback to get video info
-        if ((result.getDimension() == null || result.getDimension().width == 0 || result.getDimension().height == 0
-                || result.getVideoDuration() <= 0) && FFmpegLibs.isAvailable()) {
-            FFmpegProbe.readInfo(in, result, timeoutInfo);
-        }
-
-        if (result.getDimension() == null || result.getDimension().width == 0 || result.getDimension().height == 0) {
-            return result;
-        }
-
-        if (verbose) {
-            System.err.println("DURATION: " + result.getVideoDuration()); //$NON-NLS-1$
-        }
+        VideoProcessResult result = new VideoProcessResult();
 
         int maxThumbs = 0;
         int maxSize = 0;
         for (VideoThumbsOutputConfig config : outs) {
-            int curr = config.getColumns() * config.getRows();
-            if (maxThumbs < curr) {
-                maxThumbs = curr;
-            }
-            if (maxSize < config.getThumbSize()) {
-                maxSize = config.getThumbSize();
-            }
+            maxThumbs = Math.max(maxThumbs, config.getColumns() * config.getRows());
+            maxSize = Math.max(maxSize, config.getThumbSize());
         }
+        int cells = maxThumbs;
 
-        int frequency = (int) ((result.getVideoDuration() - 1000) * 0.00095 / (maxThumbs + 2));
-        if (frequency < 1) {
-            frequency = 1;
-        }
-        
-        if (numFramesEquation != null) {
-            int newMaxThumbs = getNumFramesFromJSEquation(result.getVideoDuration() / 1000) + 1;
-            if (newMaxThumbs > maxThumbs) {
-                maxThumbs = newMaxThumbs;
-                frequency = 1; // this will cause frameStep to be used below
-            }
-        }
-
-        File[] files = null;
-
-        Dimension targetDimension;
-        if (videoThumbsOriginalDimension){
-            targetDimension = result.getDimension();
-        } else {
-            targetDimension = getTargetDimension(maxSize, result.getDimension());
-        }
-        
-
-        String scale = "scale=" + targetDimension.width + ":" + targetDimension.height; //$NON-NLS-1$ //$NON-NLS-2$
-
-        cmds = new ArrayList<String>();
-        cmds.add(mplayer);
-        if (numFrames <= 0) {
-            cmds.add("-demuxer"); //$NON-NLS-1$
-            cmds.add("lavf"); //$NON-NLS-1$
-        }
-        cmds.add("-speed"); //$NON-NLS-1$
-        cmds.add("100"); //$NON-NLS-1$
-        cmds.add("-dr"); //$NON-NLS-1$
-        cmds.add("-nosound"); //$NON-NLS-1$
-        cmds.add("-noconsolecontrols"); //$NON-NLS-1$
-        cmds.add("-noautosub"); //$NON-NLS-1$
-        cmds.add("-noaspect"); //$NON-NLS-1$
-        cmds.add("-sws"); //$NON-NLS-1$
-        cmds.add("1"); //$NON-NLS-1$
-        if (ignoreWaitKeyFrame != 1 && numFrames <= 0) {
-            cmds.add("-lavdopts"); //$NON-NLS-1$
-            cmds.add("wait_keyframe"); //$NON-NLS-1$
-        }
-
-        if (videoStream != null) {
-            cmds.add("-vid"); //$NON-NLS-1$
-            cmds.add(videoStream);
-        }
-
-        cmds.addAll(Arrays.asList(new String[] { "-vo", "jpeg:smooth=50:nobaseline:quality=" + compression}));
-
-        String rot = null;
+        List<BufferedImage> images = new ArrayList<>();
+        List<byte[]> frames = new ArrayList<>();
         boolean transposed = false;
-        if (result.getRotation() == 90) {
-            rot = "rotate=1"; //$NON-NLS-1$
-            transposed = true;
-        } else if (result.getRotation() == 180) {
-            rot = "flip,mirror"; //$NON-NLS-1$
-        } else if (result.getRotation() == 270) {
-            transposed = true;
-            rot = "rotate=2"; //$NON-NLS-1$
+        FFmpegHelper helper;
+        try {
+            helper = FFmpegHelper.acquire();
+        } catch (IOException e) {
+            // Logged by FFmpegHelper, which gives up after a few failures
+            logger.debug("No FFmpeg helper for {}: {}", in, e.toString());
+            return result;
         }
-
-        cmds.addAll(
-                Arrays.asList(new String[] { "-ao", "null", "-ss", "1", "-sstep", String.valueOf(frequency), "-frames", //$NON-NLS-1$ //$NON-NLS-2$ //$NON-NLS-3$ //$NON-NLS-4$ //$NON-NLS-5$ //$NON-NLS-6$
-                        String.valueOf(maxThumbs + 1), in.getPath() }));
-
-        cmds.addAll(vfOptions(scale, rot));
-
-        String frameStepStr = null;
-        int initialStep = frequency > 1 ? 0 : 1;
-        for (int step = initialStep; step <= 3; step++) {
-            if (step == 1) {
-                int pos = cmds.indexOf("-sstep"); //$NON-NLS-1$
-                if (pos >= 0) {
-                    cmds.remove(pos + 1);
-                    cmds.remove(pos);
-                    pos = cmds.indexOf("-ss"); //$NON-NLS-1$
-                    cmds.remove(pos + 1);
-                    cmds.remove(pos);
-                    int frameStep = 0;
-                    if (numFrames <= 0) {
-                        float fps = Math.min(240, result.getFPS());
-                        frameStep = (int) (fps * (result.getVideoDuration() - 1) * 0.001 / (maxThumbs + 2));
-                    } else {
-                        frameStep = numFrames / (maxThumbs + 2);
-                    }
-                    if (frameStep < 1) {
-                        frameStep = 1;
-                    } else if (frameStep > 600) {
-                        frameStep = 600;
-                    }
-                    frameStepStr = "framestep=" + frameStep; //$NON-NLS-1$
-                    pos = cmds.indexOf("-vf");
-                    if (pos > 0) {
-                        cmds.remove(pos + 1);
-                        cmds.remove(pos);
-                    }
-                    cmds.addAll(vfOptions(frameStepStr, scale, rot));
-                }
-            } else if (step == 2) {
-                int pos = cmds.indexOf("-vid"); //$NON-NLS-1$
-                if (pos < 0) {
-                    continue;
-                }
-
-                cmds.remove(pos + 1);
-                cmds.remove(pos);
-
-            } else if (step == 3) {
-                int pos = cmds.indexOf("-demuxer"); //$NON-NLS-1$
-                if (pos < 0) {
-                    continue;
-                }
-                cmds.remove(pos + 1);
-                cmds.remove(pos);
-                cmds.add(pos, "-forceidx"); //$NON-NLS-1$
-
-                frameStepStr = null;
-                pos = cmds.indexOf("-vf"); //$NON-NLS-1$
-                if (pos > 0) {
-                    cmds.remove(pos + 1);
-                    cmds.remove(pos);
-                }
-                cmds.addAll(vfOptions(frameStepStr, scale, rot));
+        boolean reusable = false;
+        current = helper;
+        try {
+            FFmpegVideo.Info info = helper.open(in, timeoutInfo);
+            if (info == null) {
+                reusable = true;
+                return result;
+            }
+            info.copyTo(result);
+            Dimension dimension = result.getDimension();
+            if (dimension == null) {
+                helper.close();
+                reusable = true;
+                return result;
             }
 
-            ExecResult res = run(cmds.toArray(new String[0]), timeoutProcess, subTmp);
-            if (res.timeout) {
-                result.setTimeout(true);
-            } else if (result.isTimeout()) {
-                result.setTimeout(false);
+            if (numFramesEquation != null) {
+                maxThumbs = Math.max(maxThumbs, getNumFramesFromJSEquation(result.getVideoDuration() / 1000) + 1);
             }
-            files = subTmp.listFiles(new FileFilter() {
-                public boolean accept(File pathname) {
-                    return pathname.getName().toLowerCase().endsWith(".jpg"); //$NON-NLS-1$
+            Dimension targetDimension = videoThumbsOriginalDimension ? dimension
+                    : getTargetDimension(maxSize, dimension);
+            // The frames are rotated as the video asks for before they are scaled
+            transposed = Math.abs(result.getRotation()) % 180 == 90;
+            Dimension shown = transposed ? new Dimension(dimension.height, dimension.width) : dimension;
+            int width = transposed ? targetDimension.height : targetDimension.width;
+            int height = transposed ? targetDimension.width : targetDimension.height;
+            Dimension cell = getCellSize(maxSize, shown);
+            Dimension subitem = keepFrames ? getSubitemSize(maxSize, shown) : null;
+            // With many frames (numFramesEquation), the grid needs only some
+            int step = Math.max(1, maxThumbs / (2 * Math.max(1, cells)));
+            int[] count = { 0 };
+
+            FFmpegVideo.ExtractResult extract = helper.extract(maxThumbs, width, height, timeoutProcess, image -> {
+                if (subitem != null) {
+                    frames.add(toJpeg(resize(image, subitem.width, subitem.height)));
                 }
+                if (count[0]++ % step != 0) {
+                    return;
+                }
+                // Only the size the grid needs is kept
+                if (image.getWidth() > cell.width || image.getHeight() > cell.height) {
+                    image = resize(image, Math.min(image.getWidth(), cell.width),
+                            Math.min(image.getHeight(), cell.height));
+                }
+                images.add(image);
             });
-            String ret = res.output;
-            if (ret != null) {
-                if (ignoreWaitKeyFrame == 0 && step == initialStep) {
-                    String rlc = ret.toLowerCase();
-                    if ((rlc.indexOf("unknown") >= 0 || rlc.indexOf("suboption") >= 0 || rlc.indexOf("error") >= 0) //$NON-NLS-1$ //$NON-NLS-2$ //$NON-NLS-3$
-                            && (rlc.indexOf("lavdopts") >= 0 || rlc.indexOf("wait_keyframe") >= 0)) { //$NON-NLS-1$ //$NON-NLS-2$
-                        step = initialStep - 1;
-                        ignoreWaitKeyFrame = 1;
-                        int pos = cmds.indexOf("-lavdopts"); //$NON-NLS-1$
-                        cmds.remove(pos + 1);
-                        cmds.remove(pos);
-                        System.err.println(">>>>> OPTION '-lavdopts wait_keyframe' DISABLED."); //$NON-NLS-1$
-                        continue;
-                    }
-                }
-                if (files.length >= maxThumbs - 2 && ((ret.indexOf("Error while decoding frame") < 0 //$NON-NLS-1$
-                        && ret.indexOf("first frame is no keyframe") < 0) || (step > 0))) { //$NON-NLS-1$
-                    break;
-                }
+            reusable = true;
+            result.setExtractResult(extract);
+            result.setTimeout(extract.timeout);
+            if (verbose) {
+                logger.info("Video thumbs of {}: {}", in, extract);
             }
-        }
-
-        // Uses the FFmpeg libraries if no thumbs were generated by MPlayer
-        if (files.length == 0 && FFmpegLibs.isAvailable()) {
-            result.setFFmpeg(true);
-            // Time range of the video, in seconds, taken from its packets. If the end can't be read from
-            // them, uses the duration already found (which is not the real one when numFrames was given).
-            double[] range = getPacketsTimeRange(in);
-            double videoStart = range[0];
-            double duration = range[1] - range[0];
-            if ((Double.isNaN(duration) || duration <= 0) && numFrames <= 0) {
-                duration = result.getVideoDuration() / 1000.0;
+            if (extract.error != null) {
+                // Frames of broken videos: the others are kept
+                logger.debug("Error extracting the frames of {}: {}", in, extract.error);
             }
 
-            if (duration > 0) {
-                // The rotation metadata is applied before scaling, so the frames are scaled already rotated
-                transposed = Math.abs(result.getRotation()) % 180 == 90;
-                int width = transposed ? targetDimension.height : targetDimension.width;
-                int height = transposed ? targetDimension.width : targetDimension.height;
+        } catch (FFmpegHelper.HelperTimeoutException e) {
+            result.setTimeout(true);
+            logger.warn("{} ({})", e.getMessage(), in);
 
-                boolean timeout = FFmpegThumbs.extract(in, maxThumbs, videoStart, duration, width, height, subTmp,
-                        "thumb_", timeoutProcess);
-                files = listImages(subTmp, "thumb_");
-                if (timeout) {
-                    result.setTimeout(true);
-                } else if (result.isTimeout()) {
-                    result.setTimeout(false);
-                }
-            }
-        }
-        
-        if (ignoreWaitKeyFrame == 0) {
-            ignoreWaitKeyFrame = -1;
+        } catch (FFmpegHelper.HelperCrashException e) {
+            logger.warn("{} while making the thumbs of {}", e.getMessage(), in);
+
+        } finally {
+            current = null;
+            FFmpegHelper.release(helper, reusable);
         }
 
-        Arrays.sort(files);
-        List<File> images = new ArrayList<File>();
-        for (File file : files) {
-            file.deleteOnExit();
-            images.add(file);
-        }
-        if (lnk != null) {
-            lnk.delete();
-        }
-        if (subTmpFile != null) {
-            subTmpFile.delete();
-        }
-        if (images.size() == 0) {
+        if (images.isEmpty()) {
             return result;
         }
         if (transposed) {
             transpose(result.getDimension());
         }
+        result.setFrames(frames);
         for (VideoThumbsOutputConfig config : outs) {
-            generateGridImage(config, images, result.getDimension());
-            result.setFrames(images);
+            generateGridImage(config, images, result.getDimension(), result);
         }
 
         result.setTimeout(false);
         result.setSuccess(true);
         result.setProcessingTime(System.currentTimeMillis() - start);
         return result;
-    }
-
-    private static File[] listImages(File dir, final String prefix) {
-        File[] files = dir.listFiles(new FileFilter() {
-            public boolean accept(File pathname) {
-                String name = pathname.getName().toLowerCase();
-                return name.startsWith(prefix) && name.endsWith(".jpg");
-            }
-        });
-        return files == null ? new File[0] : files;
-    }
-
-    /**
-     * Gets the time range (in seconds) of the first video stream from its packets: the timestamp of the
-     * first one and the end of the last one. The values stored in the file are not used because they may
-     * be wrong (e.g. truncated or fragmented videos).
-     *
-     * @return the start time (0 if unknown) and the end time (NaN if unknown).
-     */
-    private double[] getPacketsTimeRange(File in) {
-        double[] range = { 0, Double.NaN };
-        long begin = System.currentTimeMillis();
-        PacketScan scan;
-        if (in.length() < tailScanMinLength) {
-            scan = FFmpegProbe.scanPackets(in, false, timeoutProcess);
-        } else {
-            // Reading all the packets of a big file takes too long (about 1 second per GB, or much more
-            // from a slow disk), so only its first and last packets are read. That is enough if they agree
-            // with the duration stored in the file. If not, all the packets are read in the time left.
-            scan = FFmpegProbe.scanPackets(in, true, timeoutProcess);
-            int timeLeft = timeoutProcess - (int) (System.currentTimeMillis() - begin);
-            if (!scan.isComplete() && !scan.hasNoTimestamps() && timeLeft > 0) {
-                scan = FFmpegProbe.scanPackets(in, false, timeLeft);
-            }
-        }
-        double start = scan.getStart();
-        if (!Double.isNaN(start)) {
-            range[0] = start;
-        }
-        if (scan.isComplete()) {
-            range[1] = scan.getEnd();
-        }
-        return range;
     }
 
     private void transpose(Dimension d) {
@@ -471,69 +167,57 @@ public class VideoThumbsMaker {
         double zoom = maxSize / (double) Math.max(1, Math.max(srcDimension.height, srcDimension.width));
         int w = (int) Math.round(srcDimension.width * zoom);
         int h = (int) Math.round(srcDimension.height * zoom);
-        return new Dimension(w, h);
+        return new Dimension(Math.max(1, w), Math.max(1, h));
     }
 
-    private List<String> vfOptions(String... options) {
-        List<String> l = new ArrayList<String>(2);
-        for (String opt : options) {
-            if (opt != null) {
-                if (l.isEmpty()) {
-                    l.add("-vf");
-                    l.add(opt);
-                } else {
-                    l.set(1, l.get(1) + "," + opt);
-                }
-            }
+    /**
+     * @return the size of the frames in the grid image, see generateGridImage.
+     */
+    private Dimension getCellSize(int size, Dimension dimension) {
+        int w, h;
+        if (dimension.width >= dimension.height) {
+            w = size;
+            h = dimension.height * w / dimension.width;
+        } else {
+            h = size;
+            w = dimension.width * h / dimension.height;
         }
-        return l;
+        return new Dimension(Math.max(1, Math.min(w, maxDimensionSize)), Math.max(1, Math.min(h, maxDimensionSize)));
     }
 
-    private File makeLink(File in, File dir) {
-        try {
-            String ext = getExtensao(in.getName());
-            if (ext == null) {
-                ext = ""; //$NON-NLS-1$
-            }
-            File lnk = new File(dir, "vtc" + System.currentTimeMillis() + ext); //$NON-NLS-1$
-            lnk.deleteOnExit();
-            Path link = Files.createSymbolicLink(lnk.toPath(), in.toPath());
-            return link.toFile();
-        } catch (Exception e) {
+    /**
+     * @return the size of the frames kept as subitems.
+     */
+    private Dimension getSubitemSize(int size, Dimension dimension) {
+        if (videoThumbsOriginalDimension) {
+            return new Dimension(Math.max(1, Math.min(dimension.width, maxDimensionSize)),
+                    Math.max(1, Math.min(dimension.height, maxDimensionSize)));
         }
-        return null;
+        return getCellSize(size, dimension);
     }
 
-    private String getShortName(File in) {
-        if (!isWindows) {
-            return null;
+    private static BufferedImage resize(BufferedImage image, int width, int height) {
+        if (image.getWidth() == width && image.getHeight() == height) {
+            return image;
         }
-        String[] cdir = new String[] { "cmd", "/c", "dir", "/x", in.getPath() }; //$NON-NLS-1$ //$NON-NLS-2$ //$NON-NLS-3$ //$NON-NLS-4$
-        ExecResult res = run(cdir, 1000, null);
-        String sdir = res.output;
-        if (sdir != null && res.exitCode == 0) {
-            String ext = getExtensao(in.getName());
-            if (ext != null) {
-                String[] lines = sdir.split("\n"); //$NON-NLS-1$
-                for (String line : lines) {
-                    if (line.endsWith(ext)) {
-                        String[] s = line.split(" +"); //$NON-NLS-1$
-                        if (s.length > 4) {
-                            String shortName = s[3];
-                            if (shortName.indexOf('~') > 0) {
-                                return shortName;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        return null;
+        BufferedImage resized = new BufferedImage(width, height, BufferedImage.TYPE_3BYTE_BGR);
+        Graphics2D g2 = resized.createGraphics();
+        g2.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+        g2.drawImage(image, 0, 0, width, height, null);
+        g2.dispose();
+        return resized;
     }
 
-    private void generateGridImage(VideoThumbsOutputConfig config, List<File> images, Dimension dimension)
-            throws IOException {
+    private byte[] toJpeg(BufferedImage image) throws IOException {
+        ByteArrayOutputStream jpeg = new ByteArrayOutputStream();
+        ImageUtil.writeCompressedJPG(image, jpeg, compression);
+        return jpeg.toByteArray();
+    }
 
+    private void generateGridImage(VideoThumbsOutputConfig config, List<BufferedImage> images, Dimension dimension,
+            VideoProcessResult result) throws IOException {
+
+        images = new ArrayList<>(images);
         if (images.size() > config.getRows() * config.getColumns()) {
             images.remove(0);
         }
@@ -542,22 +226,10 @@ public class VideoThumbsMaker {
         }
         double rate = images.size() * 0.999 / (config.getRows() * config.getColumns());
         int border = config.getBorder();
-        int w, h;
         // setting dimension for gallery thumbs
-        int size = config.getThumbSize();
-        if (dimension.width >= dimension.height) {
-            w = size;
-            h = dimension.height * w / dimension.width;
-        } else {
-            h = size;
-            w = dimension.width * h / dimension.height;
-        }
-        if (w > maxDimensionSize) {
-            w = maxDimensionSize;
-        }
-        if (h > maxDimensionSize) {
-            h = maxDimensionSize;
-        }
+        Dimension cell = getCellSize(config.getThumbSize(), dimension);
+        int w = cell.width;
+        int h = cell.height;
 
         BufferedImage img = new BufferedImage(2 + config.getColumns() * (w + border) + border,
                 2 + config.getRows() * (h + border) + border, BufferedImage.TYPE_INT_BGR);
@@ -576,80 +248,17 @@ public class VideoThumbsMaker {
             int y = 1 + i * (h + border) + border;
             for (int j = 0; j < config.getColumns(); j++) {
                 int x = 1 + j * (w + border) + border;
-                BufferedImage in = ImageIO.read(images.get(Math.min(images.size() - 1, (int) pos)));
+                BufferedImage in = images.get(Math.min(images.size() - 1, (int) pos));
                 g2.drawImage(in, x, y, w, h, null);
                 pos += rate;
             }
         }
         g2.dispose();
-        ImageUtil.saveJpegWithMetadata(img, config.getOutFile(),
-                "Frames=" + config.getRows() + "x" + config.getColumns(), compression);
-    }
-
-    private final ExecResult run(String[] cmds, int timeout, File currDir) {
-        if (verbose) {
-            System.err.print("CMD = "); //$NON-NLS-1$
-            for (int i = 0; i < cmds.length; i++) {
-                System.err.print(cmds[i] + " "); //$NON-NLS-1$
-            }
-            System.err.println();
-            System.err.print("TIMEOUT = " + timeout); //$NON-NLS-1$
-            System.err.println();
+        String comment = "Frames=" + config.getRows() + "x" + config.getColumns();
+        ImageUtil.saveJpegWithMetadata(img, config.getOutFile(), comment, compression);
+        if (result.getPreview() == null) {
+            result.setPreview(img, comment);
         }
-
-        StringBuilder sb = new StringBuilder();
-        int exitCode = -1000;
-        boolean isTimeout = false;
-        Process process = null;
-        try {
-            final ProcessBuilder pb = new ProcessBuilder(cmds);
-            pb.redirectErrorStream(true);
-            if (currDir != null) {
-                pb.directory(currDir);
-            }
-            process = pb.start();
-            StreamGobbler outputGobbler = new StreamGobbler(process.getInputStream(), sb, process);
-            outputGobbler.start();
-
-            boolean finished = process.waitFor(timeout, TimeUnit.MILLISECONDS);
-            if (!finished) {
-                if (verbose)
-                    System.err.println("TIMEOUT!");
-                isTimeout = true;
-                process.destroy();
-                process.waitFor(3, TimeUnit.SECONDS);
-            } else {
-                outputGobbler.join();
-            }
-            exitCode = process.exitValue();
-            return new ExecResult(exitCode, sb.toString(), isTimeout);
-
-        } catch (Exception e) {
-            if (verbose) {
-                System.err.print("Error running program '"); //$NON-NLS-1$
-                e.printStackTrace();
-            }
-            if (!isTimeout && process != null && process.isAlive()) {
-                process.destroy();
-                try {
-                    process.waitFor(3, TimeUnit.SECONDS);
-                } catch (InterruptedException e1) {
-                    // ignore
-                }
-            }
-        } finally {
-            if (process != null && process.isAlive())
-                process.destroyForcibly();
-        }
-        return new ExecResult(exitCode, null, isTimeout);
-    }
-
-    private String getExtensao(String nome) {
-        int pos = nome.lastIndexOf('.');
-        if (pos >= 0) {
-            return nome.substring(pos + 1);
-        }
-        return null;
     }
 
     private int getNumFramesFromJSEquation(long duration) {
@@ -665,14 +274,6 @@ public class VideoThumbsMaker {
         } catch (ScriptException e) {
             throw new RuntimeException(e);
         }
-    }
-
-    public void setMPlayer(String mplayer) {
-        this.mplayer = mplayer;
-    }
-
-    public String getMPlayer() {
-        return mplayer;
     }
 
     public void setNumFramesEquation(String numFramesEquation) {
@@ -703,68 +304,26 @@ public class VideoThumbsMaker {
         this.timeoutInfo = timeoutInfo;
     }
 
-    public void setTimeoutFirstCall(int timeoutFirstCall) {
-        this.timeoutFirstCall = timeoutFirstCall;
+    /**
+     * @param keepFrames
+     *            if the frames are kept in the result, as JPEG images, to be added
+     *            as subitems.
+     */
+    public void setKeepFrames(boolean keepFrames) {
+        this.keepFrames = keepFrames;
     }
 
     public void setVerbose(boolean verbose) {
         this.verbose = verbose;
-        FFmpegLibs.setVerbose(verbose);
     }
 
-    class StreamGobbler extends Thread {
-        private InputStream is;
-        private StringBuilder sb;
-        private int counter;
-        private Process process;
-
-        StreamGobbler(InputStream is, StringBuilder sb, Process process) {
-            this.is = is;
-            this.sb = sb;
-            this.process = process;
-            setDaemon(true);
-        }
-
-        public void run() {
-            BufferedReader br = null;
-            try {
-                br = new BufferedReader(new InputStreamReader(is, CharsetUtil.NATIVE), 4096);
-                String line = null;
-                while ((line = br.readLine()) != null) {
-                    counter++;
-                    sb.append(line).append('\n');
-                    if (verbose) {
-                        System.err.println(line);
-                    }
-                    if (counter > maxLines) {
-                        process.destroy();
-                        if (!process.waitFor(3, TimeUnit.SECONDS)) {
-                            process.destroyForcibly();
-                        }
-                        break;
-                    }
-                }
-            } catch (IOException | InterruptedException e) {
-            } finally {
-                if (br != null) {
-                    try {
-                        br.close();
-                    } catch (IOException e) {
-                    }
-                }
-            }
-        }
-    }
-
-    class ExecResult {
-        final int exitCode;
-        final String output;
-        boolean timeout;
-
-        public ExecResult(int exitCode, String output, boolean timeout) {
-            this.exitCode = exitCode;
-            this.output = output;
-            this.timeout = timeout;
+    /**
+     * Stops the video being processed, if any: the processing is interrupted.
+     */
+    public void interrupt() {
+        FFmpegHelper helper = current;
+        if (helper != null) {
+            helper.abort();
         }
     }
 }
