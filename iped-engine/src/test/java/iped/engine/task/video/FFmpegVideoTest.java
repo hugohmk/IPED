@@ -3,34 +3,42 @@ package iped.engine.task.video;
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
 
 import java.awt.Dimension;
 import java.awt.image.BufferedImage;
+import java.awt.image.DataBufferByte;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
-import java.util.Arrays;
+import java.util.ArrayList;
+import java.util.List;
 
 import javax.imageio.ImageIO;
 
+import org.junit.AfterClass;
 import org.junit.Assume;
 import org.junit.BeforeClass;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
+import iped.engine.config.VideoThumbsConfig;
 import iped.utils.ChildProcessArgs;
+import iped.utils.UTF8Properties;
 
 /**
- * Tests the in-process replacements of the FFprobe and FFmpeg commands. The
- * test video is 64x48, 10 frames per second, 4 seconds long, with one color per
- * second (red, lime, blue and white), B-frames and a single keyframe at the
- * start. It must be shown rotated by 90 degrees counterclockwise.
+ * Tests the extraction of video frames with the FFmpeg libraries, in this
+ * process and in helper processes. The test video is 64x48, 10 frames per
+ * second, 4 seconds long, with one color per second (red, lime, blue and
+ * white), B-frames and a keyframe at the start of each color. It must be shown
+ * rotated by 90 degrees counterclockwise.
  */
 public class FFmpegVideoTest {
 
@@ -42,6 +50,11 @@ public class FFmpegVideoTest {
     @BeforeClass
     public static void checkLibs() {
         Assume.assumeTrue("FFmpeg libraries not available", FFmpegLibs.isAvailable());
+    }
+
+    @AfterClass
+    public static void stopHelpers() {
+        FFmpegHelper.shutdown();
     }
 
     // A name with spaces, quotes and non-ASCII characters, if the platform
@@ -58,95 +71,188 @@ public class FFmpegVideoTest {
         return video;
     }
 
-    @Test
-    public void testReadInfo() throws IOException {
-        VideoProcessResult result = new VideoProcessResult(null);
-        FFmpegProbe.readInfo(getVideo(), result, 15000);
-        assertEquals(4000, result.getVideoDuration());
-        assertEquals(new Dimension(64, 48), result.getDimension());
-        assertEquals("0", result.getVideoStream());
-        // Clockwise
-        assertEquals(270, result.getRotation());
-        assertEquals(10f, result.getFPS(), 0);
-        assertEquals(1808, result.getBitRate());
-        assertEquals("mpeg4", result.getVideoFormat());
-        assertEquals("MPEG-4 part 2", result.getVideoCodec());
-        assertEquals("V\u00eddeo de a\u00e7\u00e3o \u65e5\u672c", result.getClipInfos().get("title"));
-        assertEquals("IPED test", result.getClipInfos().get("comment"));
-    }
-
-    @Test
-    public void testReadInfoNotVideo() throws IOException {
+    private File getText() throws IOException {
         File text = temporary.newFile("text.mp4");
         Files.write(text.toPath(), "not a video".getBytes(StandardCharsets.US_ASCII));
-        VideoProcessResult result = new VideoProcessResult(null);
-        FFmpegProbe.readInfo(text, result, 15000);
-        assertEquals(-1, result.getVideoDuration());
-        assertNull(result.getDimension());
-        assertNull(result.getVideoStream());
-        assertNull(result.getVideoCodec());
-        assertTrue(result.getClipInfos().isEmpty());
+        return text;
+    }
+
+    private static void checkFrames(List<BufferedImage> frames, int width, int height) {
+        assertEquals(4, frames.size());
+        // The centers of the slices are at 0.5, 1.5, 2.5 and 3.5 seconds
+        for (int i = 0; i < frames.size(); i++) {
+            BufferedImage image = frames.get(i);
+            assertEquals(width, image.getWidth());
+            assertEquals(height, image.getHeight());
+            int rgb = image.getRGB(width / 2, height / 2);
+            int[] color = { (rgb >> 16) & 0xff, (rgb >> 8) & 0xff, rgb & 0xff };
+            for (int c = 0; c < 3; c++) {
+                assertEquals("frame " + i, COLORS[i][c], color[c], 24);
+            }
+        }
+    }
+
+    private static FFmpegVideo.ExtractResult extract(FFmpegVideo video, int numThumbs, int width, int height,
+            int timeout, List<BufferedImage> frames) throws IOException {
+        return video.extract(numThumbs, width, height, timeout, 1, (w, h, data, linesize) -> {
+            BufferedImage image = new BufferedImage(w, h, BufferedImage.TYPE_3BYTE_BGR);
+            byte[] pixels = ((DataBufferByte) image.getRaster().getDataBuffer()).getData();
+            for (int y = 0; y < h; y++) {
+                data.position((long) y * linesize).get(pixels, y * w * 3, w * 3);
+            }
+            data.position(0);
+            frames.add(image);
+        });
     }
 
     @Test
-    public void testScanPackets() throws IOException {
-        for (boolean tailOnly : new boolean[] { false, true }) {
-            PacketScan scan = FFmpegProbe.scanPackets(getVideo(), tailOnly, 45000);
-            assertEquals(0, scan.getStart(), 0);
-            // The last packet read is not the last frame shown (B-frames):
-            // the old command gave this time too
-            assertEquals(3.9, scan.getEnd(), 0);
-            assertTrue(scan.isComplete());
-            assertFalse(scan.hasNoTimestamps());
+    public void testInfo() throws IOException {
+        try (FFmpegVideo video = FFmpegVideo.open(getVideo(), 15000)) {
+            assertNotNull(video);
+            FFmpegVideo.Info info = video.getInfo();
+            assertEquals(4000, info.durationMs);
+            assertEquals(64, info.width);
+            assertEquals(48, info.height);
+            // Clockwise
+            assertEquals(270, info.rotation);
+            assertEquals(10f, info.fps, 0);
+            assertEquals(1808, info.bitRate);
+            assertEquals("mpeg4", info.format);
+            assertEquals("MPEG-4 part 2", info.codec);
+            assertEquals("V\u00eddeo de a\u00e7\u00e3o \u65e5\u672c", info.tags.get("title"));
+            assertEquals("IPED test", info.tags.get("comment"));
         }
     }
 
     @Test
-    public void testScanPacketsNotVideo() throws IOException {
-        File text = temporary.newFile("text.mp4");
-        Files.write(text.toPath(), "not a video".getBytes(StandardCharsets.US_ASCII));
-        PacketScan scan = FFmpegProbe.scanPackets(text, false, 45000);
-        assertTrue(Double.isNaN(scan.getStart()));
-        assertTrue(Double.isNaN(scan.getEnd()));
-        assertFalse(scan.hasNoTimestamps());
-        assertFalse(FFmpegProbe.scanPackets(text, true, 45000).isComplete());
-    }
-
-    @Test
-    public void testExtract() throws IOException {
-        File dir = temporary.newFolder();
-        // The frames are rotated, so 24x32 keeps their aspect ratio
-        assertFalse(FFmpegThumbs.extract(getVideo(), 4, 0, 4, 24, 32, dir, "thumb_", 45000));
-        String[] names = dir.list();
-        Arrays.sort(names);
-        assertArrayEquals(new String[] { "thumb_00001.jpg", "thumb_00002.jpg", "thumb_00003.jpg", "thumb_00004.jpg" },
-                names);
-        // The targets are at 0.5, 1.5, 2.5 and 3.5 seconds
-        for (int i = 0; i < names.length; i++) {
-            BufferedImage image = ImageIO.read(new File(dir, names[i]));
-            assertEquals(24, image.getWidth());
-            assertEquals(32, image.getHeight());
-            int rgb = image.getRGB(12, 16);
-            int[] color = { (rgb >> 16) & 0xff, (rgb >> 8) & 0xff, rgb & 0xff };
-            for (int c = 0; c < 3; c++) {
-                assertEquals(names[i] + " " + Arrays.toString(color), COLORS[i][c], color[c], 24);
+    public void testNotVideo() throws IOException {
+        try (FFmpegVideo video = FFmpegVideo.open(getText(), 15000)) {
+            if (video != null) {
+                assertEquals(0, video.getInfo().width);
+                List<BufferedImage> frames = new ArrayList<>();
+                extract(video, 4, 24, 32, 45000, frames);
+                assertTrue(frames.isEmpty());
             }
         }
     }
 
     @Test
-    public void testExtractTimeout() throws IOException {
-        File dir = temporary.newFolder();
-        assertTrue(FFmpegThumbs.extract(getVideo(), 4, 0, 4, 24, 32, dir, "thumb_", -1));
-        assertEquals(0, dir.list().length);
+    public void testExtract() throws IOException {
+        try (FFmpegVideo video = FFmpegVideo.open(getVideo(), 15000)) {
+            List<BufferedImage> frames = new ArrayList<>();
+            // The frames are rotated, so 24x32 keeps their aspect ratio
+            FFmpegVideo.ExtractResult result = extract(video, 4, 24, 32, 45000, frames);
+            assertFalse(result.timeout);
+            assertNull(result.error);
+            assertEquals("full", result.range);
+            assertEquals(0, result.start, 0);
+            // The last packet read is not the last frame shown (B-frames)
+            assertEquals(3.9, result.duration, 1e-9);
+            checkFrames(frames, 24, 32);
+            // A keyframe in each slice, taken instead of the frame at its center,
+            // except in the first one, where the frame at 0 is not taken: frames
+            // are decoded up to its center
+            assertTrue(String.valueOf(result.decoded), result.decoded <= 10);
+        }
     }
 
     @Test
-    public void testExtractNotVideo() throws IOException {
-        File text = temporary.newFile("text.mp4");
-        Files.write(text.toPath(), "not a video".getBytes(StandardCharsets.US_ASCII));
-        File dir = temporary.newFolder();
-        assertFalse(FFmpegThumbs.extract(text, 4, 0, 4, 24, 32, dir, "thumb_", 45000));
-        assertEquals(0, dir.list().length);
+    public void testExtractTimeout() throws IOException {
+        try (FFmpegVideo video = FFmpegVideo.open(getVideo(), 15000)) {
+            List<BufferedImage> frames = new ArrayList<>();
+            FFmpegVideo.ExtractResult result = extract(video, 4, 24, 32, -1, frames);
+            assertTrue(result.timeout);
+            assertTrue(frames.isEmpty());
+        }
+    }
+
+    @Test
+    public void testHelper() throws IOException {
+        FFmpegHelper helper = FFmpegHelper.acquire();
+        boolean reusable = false;
+        try {
+            FFmpegVideo.Info info = helper.open(getVideo(), 15000);
+            assertEquals(4000, info.durationMs);
+            assertEquals("V\u00eddeo de a\u00e7\u00e3o \u65e5\u672c", info.tags.get("title"));
+            List<BufferedImage> frames = new ArrayList<>();
+            FFmpegVideo.ExtractResult result = helper.extract(4, 24, 32, 45000, frames::add);
+            assertFalse(result.timeout);
+            checkFrames(frames, 24, 32);
+            assertNull(helper.open(getText(), 15000));
+            reusable = true;
+        } finally {
+            FFmpegHelper.release(helper, reusable);
+        }
+    }
+
+    @Test
+    public void testHelperCrash() throws IOException {
+        FFmpegHelper helper = FFmpegHelper.acquire();
+        try {
+            assertNotNull(helper.open(getVideo(), 15000));
+            helper.kill();
+            helper.extract(4, 24, 32, 45000, frame -> {
+            });
+            fail("The helper was killed");
+        } catch (FFmpegHelper.HelperCrashException e) {
+            // expected
+        } finally {
+            FFmpegHelper.release(helper, false);
+        }
+        // Another one is started
+        helper = FFmpegHelper.acquire();
+        try {
+            assertNotNull(helper.open(getVideo(), 15000));
+            List<BufferedImage> frames = new ArrayList<>();
+            helper.extract(4, 24, 32, 45000, frames::add);
+            checkFrames(frames, 24, 32);
+        } finally {
+            FFmpegHelper.release(helper, true);
+        }
+    }
+
+    @Test
+    public void testCreateThumbs() throws Exception {
+        UTF8Properties properties = new UTF8Properties();
+        properties.setProperty("Layout", "32,2,2");
+        VideoThumbsConfig config = new VideoThumbsConfig();
+        config.processProperties(properties);
+        VideoThumbsOutputConfig output = new VideoThumbsOutputConfig(null, config, 2);
+        File grid = temporary.newFile("grid.jpg");
+        output.setOutFile(grid);
+        List<VideoThumbsOutputConfig> outputs = List.of(output);
+
+        VideoThumbsMaker maker = new VideoThumbsMaker();
+        maker.setKeepFrames(true);
+        VideoProcessResult result = maker.createThumbs(getVideo(), outputs);
+        assertTrue(result.isSuccess());
+        assertEquals(4000, result.getVideoDuration());
+        // As shown, rotated
+        assertEquals(new Dimension(48, 64), result.getDimension());
+        assertEquals(270, result.getRotation());
+        assertEquals(4, result.getFrames().size());
+        BufferedImage image = ImageIO.read(grid);
+        assertNotNull(image);
+        assertEquals(result.getPreview().getWidth(), image.getWidth());
+        assertEquals("Frames=2x2", result.getPreviewComment());
+
+        result = maker.createThumbs(getText(), outputs);
+        assertFalse(result.isSuccess());
+    }
+
+    @Test
+    public void testProtocolStrings() throws IOException {
+        java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
+        java.io.DataOutputStream out = new java.io.DataOutputStream(bytes);
+        String[] values = { null, "", "a=b", "line\nbreak \u65e5\u672c" };
+        for (String value : values) {
+            FFmpegServer.writeString(out, value);
+        }
+        java.io.DataInputStream in = new java.io.DataInputStream(new java.io.ByteArrayInputStream(bytes.toByteArray()));
+        String[] read = new String[values.length];
+        for (int i = 0; i < values.length; i++) {
+            read[i] = FFmpegServer.readString(in);
+        }
+        assertArrayEquals(values, read);
     }
 }

@@ -19,8 +19,6 @@
 package iped.engine.task.video;
 
 import java.awt.Dimension;
-import java.awt.Graphics2D;
-import java.awt.RenderingHints;
 import java.awt.image.BufferedImage;
 import java.io.BufferedInputStream;
 import java.io.ByteArrayInputStream;
@@ -44,7 +42,6 @@ import javax.imageio.ImageIO;
 import javax.imageio.ImageReader;
 import javax.imageio.stream.ImageInputStream;
 
-import org.apache.commons.io.FileUtils;
 import org.apache.commons.io.IOUtils;
 import org.apache.tika.metadata.Metadata;
 import org.apache.tika.metadata.TikaCoreProperties;
@@ -55,7 +52,6 @@ import org.slf4j.LoggerFactory;
 
 import iped.configuration.Configurable;
 import iped.data.IItem;
-import iped.engine.config.Configuration;
 import iped.engine.config.ConfigurationManager;
 import iped.engine.config.VideoThumbsConfig;
 import iped.engine.core.Statistics;
@@ -90,16 +86,6 @@ public class VideoThumbTask extends ThumbTask {
     private static boolean taskEnabled = false;
 
     /**
-     * Executável, incluindo caminho do MPlayer.
-     */
-    private static String mplayer = "mplayer"; //$NON-NLS-1$
-
-    /**
-     * Caminho relativo para o MPlayer distribuído para Windows
-     */
-    public static final String MPLAYER_WIN_PATH = "tools/mplayer/mplayer.exe"; //$NON-NLS-1$
-
-    /**
      * Property to flag frames extracted as subitems from videos.
      */
     private static final String VIDEO_THUMB_PROP = "videoThumbnail"; //$NON-NLS-1$
@@ -122,7 +108,6 @@ public class VideoThumbTask extends ThumbTask {
 
     // Statistics for videos
     private static final AtomicLong totalVideosProcessed = new AtomicLong();
-    private static final AtomicLong totalVideosProcessedFFmpeg = new AtomicLong();
     private static final AtomicLong totalVideosFailed = new AtomicLong();
     private static final AtomicLong totalVideosTime = new AtomicLong();
 
@@ -159,11 +144,6 @@ public class VideoThumbTask extends ThumbTask {
      */
     private VideoThumbsOutputConfig mainConfig;
 
-    /**
-     * Pasta temporária, utilizada como saído do MPlayer na extração de frames.
-     */
-    private File tmpFolder;
-
     private ISO6709Converter iso6709Converter = new ISO6709Converter();
 
     private VideoThumbsConfig videoConfig;
@@ -195,17 +175,14 @@ public class VideoThumbTask extends ThumbTask {
 
     /**
      * Inicializa a tarefa de processamento de vídeos. Carrega configurações sobre o
-     * tamanho/layout a ser gerado e camimnho do MPlayer, que é o programa
-     * responsável pela extração de frames.
+     * tamanho/layout a ser gerado e verifica se os processos auxiliares que usam as
+     * bibliotecas do FFmpeg, responsáveis pela extração de frames, funcionam.
      */
     @Override
     public void init(ConfigurationManager configurationManager) throws Exception {
         // Instância objeto responsável pela extração de frames e inicializa parâmetros
         // de utilização
         videoThumbsMaker = new VideoThumbsMaker();
-
-        // Inicializa pasta temporarária e sufixo de arquivos temporários
-        tmpFolder = FileUtils.getTempDirectory();
 
         videoConfig = configurationManager.findObject(VideoThumbsConfig.class);
 
@@ -221,22 +198,16 @@ public class VideoThumbTask extends ThumbTask {
                     return;
                 }
 
-                if (System.getProperty("os.name").toLowerCase().startsWith("windows")) { //$NON-NLS-1$ //$NON-NLS-2$
-                    mplayer = Configuration.getInstance().appRoot + "/" + MPLAYER_WIN_PATH; // $NON-NLS-1$
-                }
-                videoThumbsMaker.setMPlayer(mplayer);
-
-                // Testa se o MPlayer está funcionando
-                String vmp = videoThumbsMaker.getVersion();
-                if (vmp == null) {
-                    logger.error("Error testing MPLAYER!"); //$NON-NLS-1$
-                    logger.error("MPlayer Configured = " + mplayer); //$NON-NLS-1$
-                    logger.error("Check mplayer path and try to run it from terminal."); //$NON-NLS-1$
+                // Starts a helper process, to check that they work
+                FFmpegHelper.configure(videoConfig.getTimeoutFirst(), videoConfig.isVerbose());
+                try {
+                    String version = FFmpegHelper.checkAvailable();
+                    logger.info("Task enabled.");
+                    logger.info("FFmpeg version: " + version);
+                } catch (IOException e) {
+                    logger.error("Error starting FFmpeg helper process, video thumbs disabled.", e);
                     taskEnabled = false;
-                    logger.info("Task disabled."); //$NON-NLS-1$
-                } else {
-                    logger.info("Task enabled."); //$NON-NLS-1$
-                    logger.info("MPLAYER version: " + vmp); //$NON-NLS-1$
+                    logger.info("Task disabled.");
                 }
                 checkDependency(HashTask.class);
                 init.set(true);
@@ -249,15 +220,14 @@ public class VideoThumbTask extends ThumbTask {
         }
 
         // Inicializa parâmetros
-        videoThumbsMaker.setMPlayer(mplayer);
         videoThumbsMaker.setVerbose(videoConfig.isVerbose());
-        videoThumbsMaker.setTimeoutFirstCall(videoConfig.getTimeoutFirst());
         videoThumbsMaker.setTimeoutProcess(videoConfig.getTimeoutProcess());
         videoThumbsMaker.setTimeoutInfo(videoConfig.getTimeoutInfo());
         videoThumbsMaker.setVideoThumbsOriginalDimension(videoConfig.getVideoThumbsOriginalDimension());
         videoThumbsMaker.setCompression(videoConfig.getCompression()); 
         videoThumbsMaker.setMaxDimensionSize(videoConfig.getMaxDimensionSize());
         videoThumbsMaker.setNumFramesEquation(videoConfig.getNumFramesEquation());
+        videoThumbsMaker.setKeepFrames(videoConfig.getVideoThumbsSubitems());
 
         // Cria configurações de extração de cenas
         configs = new ArrayList<VideoThumbsOutputConfig>();
@@ -268,6 +238,14 @@ public class VideoThumbTask extends ThumbTask {
     @Override
     public boolean isEnabled() {
         return videoConfig.isEnabled();
+    }
+
+    @Override
+    public void interrupted() {
+        // The video being processed, in a helper process
+        if (videoThumbsMaker != null) {
+            videoThumbsMaker.interrupt();
+        }
     }
 
     /**
@@ -282,8 +260,7 @@ public class VideoThumbTask extends ThumbTask {
 
                 // Videos statistics
                 logger.info("Total videos processed: " + totalVideosProcessed);
-                logger.info("Total videos processed FFmpeg: " + totalVideosProcessedFFmpeg);
-                logger.info("Total videos failed (MPlayer failed to create thumbs): " + totalVideosFailed);
+                logger.info("Total videos failed: " + totalVideosFailed);
                 long total = totalVideosProcessed.longValue() + totalVideosFailed.longValue();
                 if (total > 0)
                     logger.info("Average video processing time (milliseconds/video): " //$NON-NLS-1$
@@ -291,8 +268,7 @@ public class VideoThumbTask extends ThumbTask {
 
                 // Animated images statistics
                 logger.info("Total animated images processed: " + totalAnimatedImagesProcessed); //$NON-NLS-1$
-                logger.info(
-                        "Total animated images failed (MPlayer failed to create thumbs): " + totalAnimatedImagesFailed); //$NON-NLS-1$
+                logger.info("Total animated images failed: " + totalAnimatedImagesFailed); //$NON-NLS-1$
                 total = totalAnimatedImagesProcessed.longValue() + totalAnimatedImagesFailed.longValue();
                 if (total > 0)
                     logger.info("Average animated image processing time (milliseconds/image): " //$NON-NLS-1$
@@ -305,6 +281,11 @@ public class VideoThumbTask extends ThumbTask {
                     logger.info("Average gallery thumb generation time (milliseconds/item): " //$NON-NLS-1$
                             + (totalTimeGallery.longValue() / total));
                 }
+
+                logger.info("FFmpeg helper processes started: " + FFmpegHelper.getStartedCount()
+                        + ", crashed: " + FFmpegHelper.getCrashedCount() + ", killed after a timeout: "
+                        + FFmpegHelper.getKilledCount());
+                FFmpegHelper.shutdown();
             }
         }
     }
@@ -380,19 +361,16 @@ public class VideoThumbTask extends ThumbTask {
                 mainConfig.setOutFile(mainTmpFile.toFile());
 
                 //Check if it is an animated image
-                int numFrames = 0;
                 boolean isAnimated = MetadataUtil.isImageSequence(evidence.getMediaType().toString());
                 if (!isAnimated) {
                     String strFrames = evidence.getMetadata().get(ExtraProperties.ANIMATION_FRAMES_PROP);
-                    if (strFrames != null) {
-                        numFrames = Integer.parseInt(strFrames);
-                        if (numFrames > 0)
-                            isAnimated = true;
+                    if (strFrames != null && Integer.parseInt(strFrames) > 0) {
+                        isAnimated = true;
                     }
                 }
 
                 long t = System.currentTimeMillis();
-                r = videoThumbsMaker.createThumbs(evidence.getTempFile(), tmpFolder, configs, numFrames);
+                r = videoThumbsMaker.createThumbs(evidence.getTempFile(), configs);
                 t = System.currentTimeMillis() - t;
 
                 if (isAnimated) {
@@ -401,7 +379,7 @@ public class VideoThumbTask extends ThumbTask {
                 }
 
                 if (r.isSuccess() && videoConfig.getVideoThumbsSubitems()) {
-                    generateSubitems(evidence, mainConfig, r.getFrames(), r.getDimension());
+                    generateSubitems(evidence, r.getFrames());
                 }
 
                 if (r.isSuccess()) {
@@ -410,9 +388,6 @@ public class VideoThumbTask extends ThumbTask {
                             previewRepo.storeRawPreview(evidence, Files.newInputStream(mainTmpFile));
                         }
                         (isAnimated ? totalAnimatedImagesProcessed : totalVideosProcessed).incrementAndGet();
-                        if (r.isFFmpeg()) {
-                            totalVideosProcessedFFmpeg.incrementAndGet();
-                        }
                     } catch (SQLException | IOException e) {
                         logger.warn("Error storing videoThumb preview: " + evidence, e);
                         r.setSuccess(false);
@@ -435,7 +410,7 @@ public class VideoThumbTask extends ThumbTask {
         } finally {
 
             if (r == null)
-                r = new VideoProcessResult(null);
+                r = new VideoProcessResult();
 
             // Atualiza atributo HasThumb do item
             evidence.setExtraAttribute(HAS_THUMB, r.isSuccess());
@@ -451,13 +426,17 @@ public class VideoThumbTask extends ThumbTask {
             if (galleryThumbSize > 0 && r.isSuccess()) {
                 try {
                     long t = System.currentTimeMillis();
-                    Object[] read;
-                    try (InputStream previewFileStream = (mainTmpFile != null) ? Files.newInputStream(mainTmpFile)
-                            : previewRepo.readPreview(evidence, false)) {
-                        read = ImageUtil.readJpegWithMetaData(previewFileStream);
+                    BufferedImage fullImg = r.getPreview();
+                    String comment = r.getPreviewComment();
+                    if (fullImg == null) {
+                        Object[] read;
+                        try (InputStream previewFileStream = (mainTmpFile != null) ? Files.newInputStream(mainTmpFile)
+                                : previewRepo.readPreview(evidence, false)) {
+                            read = ImageUtil.readJpegWithMetaData(previewFileStream);
+                        }
+                        fullImg = (BufferedImage) read[0];
+                        comment = (String) read[1];
                     }
-                    BufferedImage fullImg = (BufferedImage) read[0];
-                    String comment = (String) read[1];
                     BufferedImage img = ImageUtil.getBestFramesFit(fullImg, comment, galleryThumbSize,
                             galleryThumbSize, videoConfig.getGalleryMinThumbs(), videoConfig.getGalleryMaxThumbs());
 
@@ -494,7 +473,7 @@ public class VideoThumbTask extends ThumbTask {
                 Files.deleteIfExists(mainTmpFile);
             }
 
-            // TODO: this deletes temp frames, so the logic to reuse frames from
+            // TODO: this releases the frames, so the logic to reuse frames from
             // duplicated videos should be updated
             r.close();
 
@@ -538,40 +517,18 @@ public class VideoThumbTask extends ThumbTask {
 
     }
 
-    private void generateSubitems(IItem item, VideoThumbsOutputConfig config, List<File> frames, Dimension dimension)
-            throws IOException {
-
-        int w, h;
-
-        // Setting dimension for video subitems
-        if (videoConfig.getVideoThumbsOriginalDimension()) {
-            w = dimension.width;
-            h = dimension.height;
-        } else {
-            if (dimension.width >= dimension.height) {
-                w = config.getThumbSize();
-                h = dimension.height * w / dimension.width;
-            } else {
-                h = config.getThumbSize();
-                w = dimension.width * h / dimension.height;
-            }
-        }
-        if (w > videoConfig.getMaxDimensionSize()) {
-            w = videoConfig.getMaxDimensionSize();
-        }
-        if (h > videoConfig.getMaxDimensionSize()) {
-            h = videoConfig.getMaxDimensionSize();
-        }
+    /**
+     * @param frames
+     *            the frames extracted, as JPEG images in the size of the subitems.
+     */
+    private void generateSubitems(IItem item, List<byte[]> frames) throws IOException {
 
         item.setHasChildren(true);
 
         List<Double> framesNudityScore = new ArrayList<>();
         List<String> framesPhotoDNA = new ArrayList<>();
 
-        int compression = videoConfig.getCompression();
         for (int i = 0; i < frames.size(); i++) {
-
-            File frame = frames.get(i);
 
             // create a new item and set parent-child relationship
             Item newItem = new Item();
@@ -602,14 +559,7 @@ public class VideoThumbTask extends ThumbTask {
             extractor.setWorker(worker);
 
             // export thumb data to internal database
-            BufferedImage img = ImageIO.read(frame);
-            if (img == null) {
-                continue;
-            }
-            img = adjustFrameDimension(img, w, h);
-            ByteArrayOutputStream baos = new ByteArrayOutputStream();
-            ImageUtil.writeCompressedJPG(img, baos, compression);
-            ByteArrayInputStream is = new ByteArrayInputStream(baos.toByteArray());
+            ByteArrayInputStream is = new ByteArrayInputStream(frames.get(i));
             extractor.extractFile(is, newItem, item.getLength());
 
             Statistics.get().incSubitemsDiscovered();
@@ -638,18 +588,6 @@ public class VideoThumbTask extends ThumbTask {
         if (!framesPhotoDNA.isEmpty()) {
             item.setTempAttribute(PhotoDNATask.PHOTO_DNA_FRAMES_TEMP, framesPhotoDNA);
         }
-    }
-
-    private BufferedImage adjustFrameDimension(BufferedImage original, int wFinal, int hFinal) {
-        BufferedImage img = new BufferedImage(wFinal, hFinal, BufferedImage.TYPE_INT_BGR);
-        Graphics2D g2 = (Graphics2D) img.getGraphics();
-        g2.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
-        if (original.getWidth() == wFinal && original.getHeight() == hFinal) {
-            return original;
-        } else {
-            g2.drawImage(original, 0, 0, wFinal, hFinal, null);
-        }
-        return img;
     }
 
     /** 
