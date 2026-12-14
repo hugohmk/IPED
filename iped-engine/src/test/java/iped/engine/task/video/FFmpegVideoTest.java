@@ -76,6 +76,18 @@ public class FFmpegVideoTest {
         return video;
     }
 
+    /**
+     * A raw H.264 stream, without timestamps: 64x48, 25 frames per second, 8
+     * seconds, one color per second with a keyframe at its start, B-frames.
+     */
+    private File getRawVideo() throws IOException {
+        File video = new File(temporary.getRoot(), "colors.264");
+        try (InputStream in = getClass().getResourceAsStream("/video/colors.264")) {
+            Files.copy(in, video.toPath(), StandardCopyOption.REPLACE_EXISTING);
+        }
+        return video;
+    }
+
     private File getText() throws IOException {
         File text = temporary.newFile("text.mp4");
         Files.write(text.toPath(), "not a video".getBytes(StandardCharsets.US_ASCII));
@@ -83,8 +95,12 @@ public class FFmpegVideoTest {
     }
 
     private static void checkFrames(List<BufferedImage> frames, int width, int height) {
-        assertEquals(4, frames.size());
         // The centers of the slices are at 0.5, 1.5, 2.5 and 3.5 seconds
+        checkFrames(frames, width, height, COLORS);
+    }
+
+    private static void checkFrames(List<BufferedImage> frames, int width, int height, int[][] colors) {
+        assertEquals(colors.length, frames.size());
         for (int i = 0; i < frames.size(); i++) {
             BufferedImage image = frames.get(i);
             assertEquals(width, image.getWidth());
@@ -92,9 +108,26 @@ public class FFmpegVideoTest {
             int rgb = image.getRGB(width / 2, height / 2);
             int[] color = { (rgb >> 16) & 0xff, (rgb >> 8) & 0xff, rgb & 0xff };
             for (int c = 0; c < 3; c++) {
-                assertEquals("frame " + i, COLORS[i][c], color[c], 24);
+                assertEquals("frame " + i, colors[i][c], color[c], 24);
             }
         }
+    }
+
+    /**
+     * Checks the frames of the raw stream, taken by their numbers: the keyframes at
+     * the centers of the slices, at frames 25, 75, 125 and 175, which start the
+     * second, fourth, sixth and eighth colors (lime, white, cyan and gray). Only
+     * those are decoded, after seeking to them.
+     */
+    private static void checkRawFrames(FFmpegVideo.ExtractResult result, List<BufferedImage> frames) {
+        assertFalse(result.timeout);
+        assertNull(result.error);
+        assertEquals("full+frames+keys", result.range);
+        assertEquals(200, result.duration, 0);
+        checkFrames(frames, 32, 24,
+                new int[][] { { 0, 255, 0 }, { 255, 255, 255 }, { 0, 255, 255 }, { 128, 128, 128 } });
+        assertEquals(4, result.seeks);
+        assertEquals(4, result.decoded);
     }
 
     private static FFmpegVideo.ExtractResult extract(FFmpegVideo video, int numThumbs, int width, int height,
@@ -195,6 +228,27 @@ public class FFmpegVideoTest {
             FFmpegVideo.ExtractResult result = extract(video, 4, 24, 32, 45000, frames);
             assertNull(result.error);
             checkFrames(frames, 24, 32);
+        }
+        assertTrue(reads[0] > 0);
+    }
+
+    @Test
+    public void testExtractRaw() throws IOException {
+        try (FFmpegVideo video = FFmpegVideo.open(getRawVideo(), 15000)) {
+            assertNotNull(video);
+            List<BufferedImage> frames = new ArrayList<>();
+            checkRawFrames(extract(video, 4, 32, 24, 45000, frames), frames);
+        }
+    }
+
+    @Test
+    public void testExtractRawStream() throws IOException {
+        byte[] bytes = Files.readAllBytes(getRawVideo().toPath());
+        int[] reads = { 0 };
+        try (FFmpegVideo video = FFmpegVideo.open(reader(bytes, reads), "colors.264", 15000)) {
+            assertNotNull(video);
+            List<BufferedImage> frames = new ArrayList<>();
+            checkRawFrames(extract(video, 4, 32, 24, 45000, frames), frames);
         }
         assertTrue(reads[0] > 0);
     }
