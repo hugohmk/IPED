@@ -71,7 +71,6 @@ import static org.bytedeco.ffmpeg.global.avformat.av_find_best_stream;
 import static org.bytedeco.ffmpeg.global.avformat.av_guess_frame_rate;
 import static org.bytedeco.ffmpeg.global.avformat.av_index_search_timestamp;
 import static org.bytedeco.ffmpeg.global.avformat.av_read_frame;
-import static org.bytedeco.ffmpeg.global.avformat.avformat_close_input;
 import static org.bytedeco.ffmpeg.global.avformat.avformat_find_stream_info;
 import static org.bytedeco.ffmpeg.global.avformat.avformat_index_get_entries_count;
 import static org.bytedeco.ffmpeg.global.avformat.avformat_index_get_entry;
@@ -394,7 +393,11 @@ final class FFmpegVideo implements Closeable {
         double after(double time);
     }
 
+    // The video is a file, or read through a reader
     private final File file;
+    private final FFmpegLibs.Reader reader;
+    private final String name;
+    private final long length;
     private final PointerScope scope = new PointerScope();
     private AVFormatContext input;
     private int streamIndex = -1;
@@ -475,8 +478,11 @@ final class FFmpegVideo implements Closeable {
     // If the last seek went after the time asked
     private boolean badSeek;
 
-    private FFmpegVideo(File file) {
+    private FFmpegVideo(File file, FFmpegLibs.Reader reader, String name, long length) {
         this.file = file;
+        this.reader = reader;
+        this.name = name;
+        this.length = length;
     }
 
     /**
@@ -487,8 +493,25 @@ final class FFmpegVideo implements Closeable {
      * @return null if it could not be opened, e.g. it is not a video.
      */
     static FFmpegVideo open(File file, int timeout) {
+        return open(new FFmpegVideo(file, null, file.getName(), file.length()), timeout);
+    }
+
+    /**
+     * Opens a video read through a reader, without a file, and reads its
+     * information.
+     *
+     * @param name
+     *            of the video, which helps detecting its format.
+     * @param timeout
+     *            in milliseconds.
+     * @return null if it could not be opened, e.g. it is not a video.
+     */
+    static FFmpegVideo open(FFmpegLibs.Reader reader, String name, int timeout) {
+        return open(new FFmpegVideo(null, reader, name, reader.size()), timeout);
+    }
+
+    private static FFmpegVideo open(FFmpegVideo video, int timeout) {
         long start = System.nanoTime();
-        FFmpegVideo video = new FFmpegVideo(file);
         boolean ok = false;
         try {
             long deadline = FFmpegLibs.deadline(timeout);
@@ -499,7 +522,7 @@ final class FFmpegVideo implements Closeable {
             video.readInfo();
             ok = true;
             if (FFmpegLibs.isVerbose()) {
-                System.err.println("FFmpeg info of " + file + ": stream " + video.streamIndex + ", duration "
+                System.err.println("FFmpeg info of " + video.name + ": stream " + video.streamIndex + ", duration "
                         + video.info.durationMs + " ms, " + video.info.width + "x" + video.info.height + ", rotation "
                         + video.info.rotation + ", codec " + video.info.format + " ("
                         + (System.nanoTime() - start) / 1000000 + " ms)");
@@ -525,7 +548,9 @@ final class FFmpegVideo implements Closeable {
     }
 
     private boolean openInput(long deadline) {
-        input = FFmpegLibs.openInput(FFmpegLibs.url(file), null, lastTry ? LAST_TRY_OPTIONS : OPTIONS, deadline);
+        Map<String, String> options = lastTry ? LAST_TRY_OPTIONS : OPTIONS;
+        input = file != null ? FFmpegLibs.openInput(FFmpegLibs.url(file), null, options, deadline)
+                : FFmpegLibs.openInput(reader, name, null, options, deadline);
         if (input == null) {
             return false;
         }
@@ -689,7 +714,7 @@ final class FFmpegVideo implements Closeable {
             } finally {
                 result.extractMs = (System.nanoTime() - begin) / 1000000;
                 if (FFmpegLibs.isVerbose()) {
-                    System.err.println("FFmpeg thumbs of " + file + ": " + result);
+                    System.err.println("FFmpeg thumbs of " + name + ": " + result);
                 }
             }
             return result;
@@ -718,7 +743,7 @@ final class FFmpegVideo implements Closeable {
             result.extractMs = (System.nanoTime() - begin) / 1000000;
             if (FFmpegLibs.isVerbose()) {
                 System.err.println(
-                        "FFmpeg thumbs of " + file + ": " + numThumbs + " at " + width + "x" + height + ", " + result);
+                        "FFmpeg thumbs of " + name + ": " + numThumbs + " at " + width + "x" + height + ", " + result);
             }
         }
         return result;
@@ -739,7 +764,7 @@ final class FFmpegVideo implements Closeable {
      */
     private PacketScan readTimeRange() {
         PacketScan scan;
-        if (file.length() < TAIL_SCAN_MIN_LENGTH) {
+        if (length < TAIL_SCAN_MIN_LENGTH) {
             scan = scan(false);
             result.range = "full";
         } else {
@@ -764,7 +789,7 @@ final class FFmpegVideo implements Closeable {
         if ((!valid || !isPlausible(end - start, scan)) && canSeekBytes()) {
             byPosition = true;
             result.range += "+positions";
-            result.duration = file.length();
+            result.duration = length;
         } else if (valid) {
             result.start = start;
             result.duration = end - start;
@@ -787,7 +812,7 @@ final class FFmpegVideo implements Closeable {
      *         number of frames: the timestamps are broken.
      */
     private boolean isPlausible(double duration, PacketScan scan) {
-        if (duration > 3600 && file.length() * 8 / duration < MIN_BIT_RATE) {
+        if (duration > 3600 && length * 8 / duration < MIN_BIT_RATE) {
             return false;
         }
         if (!scan.isTailOnly() && info.fps > 0 && scan.getPackets() > 0) {
@@ -900,7 +925,7 @@ final class FFmpegVideo implements Closeable {
      * Opens the file again, to read it from the start.
      */
     private boolean reopen() {
-        avformat_close_input(input);
+        FFmpegLibs.closeInput(input);
         input = null;
         stream = null;
         if (!openInput(deadline)) {
@@ -908,7 +933,7 @@ final class FFmpegVideo implements Closeable {
         }
         if (streamIndex >= input.nb_streams()
                 || input.streams(streamIndex).codecpar().codec_type() != AVMEDIA_TYPE_VIDEO) {
-            avformat_close_input(input);
+            FFmpegLibs.closeInput(input);
             input = null;
             return false;
         }
@@ -1134,8 +1159,8 @@ final class FFmpegVideo implements Closeable {
             int seeks = result.seeks;
             if (FFmpegLibs.isVerbose()) {
                 System.err.println(String.format(Locale.ROOT,
-                        "FFmpeg slice %d of %s: %.3f-%.3f, center %.3f, last %.3f, %s", i, file.getName(), from, to,
-                        center, lastTime, Double.isNaN(seekTo) ? "goes on" : String.format("seeks to %.3f", seekTo)));
+                        "FFmpeg slice %d of %s: %.3f-%.3f, center %.3f, last %.3f, %s", i, name, from, to, center,
+                        lastTime, Double.isNaN(seekTo) ? "goes on" : String.format("seeks to %.3f", seekTo)));
             }
             if (!Double.isNaN(seekTo) && !seek(seekTo) && !canContinue) {
                 // Cannot seek and cannot go on
@@ -1231,7 +1256,7 @@ final class FFmpegVideo implements Closeable {
      * is wrong: the first one decoded after each position.
      */
     private void extractByPosition(int numThumbs, FrameSink frameSink) throws IOException {
-        long size = file.length();
+        long size = length;
         for (int i = 0; i < numThumbs; i++) {
             if (FFmpegLibs.mustStop(deadline)) {
                 result.timeout = FFmpegLibs.isExpired(deadline);
@@ -1626,7 +1651,7 @@ final class FFmpegVideo implements Closeable {
                 lastWritten = Math.max(lastWritten, time);
                 if (FFmpegLibs.isVerbose()) {
                     System.err.println(String.format(Locale.ROOT, "FFmpeg frame %d of %s at %.3f s%s", result.frames,
-                            file.getName(), time, keyframe ? ", keyframe" : ""));
+                            name, time, keyframe ? ", keyframe" : ""));
                 }
             } finally {
                 av_frame_unref(filtered);
@@ -1795,7 +1820,7 @@ final class FFmpegVideo implements Closeable {
             decoder = null;
         }
         if (input != null) {
-            avformat_close_input(input);
+            FFmpegLibs.closeInput(input);
             input = null;
         }
         scope.close();
