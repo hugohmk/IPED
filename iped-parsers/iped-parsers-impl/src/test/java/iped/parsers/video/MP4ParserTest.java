@@ -36,7 +36,7 @@ public class MP4ParserTest {
     @Rule
     public TemporaryFolder temporary = new TemporaryFolder();
 
-    private static byte[] getBytes(String name) throws IOException {
+    static byte[] getBytes(String name) throws IOException {
         try (InputStream in = Thread.currentThread().getContextClassLoader().getResourceAsStream(name)) {
             return in.readAllBytes();
         }
@@ -79,7 +79,7 @@ public class MP4ParserTest {
     }
 
     // Counts the bytes read from a file
-    private static class CountingStream extends SeekableInputStream {
+    static class CountingStream extends SeekableInputStream {
         private final SeekableFileInputStream in;
         long read;
 
@@ -135,7 +135,7 @@ public class MP4ParserTest {
      * @return the video with 8 MB of media data before its index (moov), as
      *         cameras write them, instead of small fragments after it.
      */
-    private static byte[] withBigMediaData(byte[] video) {
+    static byte[] withBigMediaData(byte[] video) {
         ByteBuffer in = ByteBuffer.wrap(video);
         int ftyp = in.getInt(0);
         int moov = in.getInt(ftyp);
