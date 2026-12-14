@@ -54,7 +54,7 @@ public abstract class AbstractTranscriptTask extends AbstractTask {
     /**
      * Relative path of the MPlayer distributed for Windows, used to convert audio.
      */
-    private static final String MPLAYER_WIN_PATH = "tools/mplayer/mplayer.exe"; //$NON-NLS-1$
+    private static final String MPLAYER_WIN_PATH = "tools/mplayer/mplayer.exe";
 
     private static final String TEXT_STORAGE = "text/transcriptions.db"; //$NON-NLS-1$
 
