@@ -12,6 +12,12 @@ enableExternalConv = true
 # Occasionally, GraphicsMagick may decode some formats better.
 externalConversionTool = imagemagick
 
+# Calls ImageMagick in-process through its library (MagickWand), instead of starting one process per image,
+# which is faster. Only recent versions are used, ImageMagick 7.1 or later: on Linux its library must be installed
+# (libMagickWand-7.*.so.10). Otherwise, for instance with ImageMagick 6, ImageMagick processes are started as before.
+# Not used with GraphicsMagick.
+useImageMagickLibrary = true
+
 # Density used for external conversion of vector images for low-resolution output (thumbnails).
 lowResDensity = 96
 

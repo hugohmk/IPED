@@ -24,6 +24,16 @@ import javax.imageio.ImageIO;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import iped.utils.imagemagick.ImageMagickConverter;
+import iped.utils.imagemagick.ImageMagickLibrary;
+
+/**
+ * Converts images Java can't read with ImageMagick (or GraphicsMagick). By
+ * default ImageMagick is called in-process through its library (see
+ * {@link ImageMagickLibrary}); if it can't be loaded, or {@link #useLibraryProp}
+ * is false, or GraphicsMagick is used, one magick process is started for each
+ * image.
+ */
 public class ExternalImageConverter implements Closeable {
     private static Logger logger = LoggerFactory.getLogger(ExternalImageConverter.class);
 
@@ -39,6 +49,12 @@ public class ExternalImageConverter implements Closeable {
     public static final String timeoutPerMBProp = prefix + "timeoutPerMB"; //$NON-NLS-1$
     public static final String tmpDirProp = prefix + "tmpDir"; //$NON-NLS-1$
 
+    /**
+     * Whether ImageMagick is called through its library instead of processes,
+     * true by default.
+     */
+    public static final String useLibraryProp = prefix + "useLibrary";
+
     private static final String SAMPLE_GEOMETRY = "SAMPLE_GEOMETRY"; //$NON-NLS-1$
     private static final String RESIZE_GEOMETRY = "RESIZE_GEOMETRY"; //$NON-NLS-1$
     private static final String THREAD = "thread"; //$NON-NLS-1$
@@ -47,6 +63,9 @@ public class ExternalImageConverter implements Closeable {
     private static final String GM_TEMP_PATH = "MAGICK_TMPDIR"; //$NON-NLS-1$
     private static final String MAGICK_AREA_LIMIT = "MAGICK_AREA_LIMIT"; //$NON-NLS-1$
     private static final String MAGICK_CONFIGURE_PATH = "MAGICK_CONFIGURE_PATH"; //$NON-NLS-1$
+    private static final String MAGICK_CODER_MODULE_PATH = "MAGICK_CODER_MODULE_PATH";
+    private static final String MAGICK_FILTER_MODULE_PATH = "MAGICK_FILTER_MODULE_PATH";
+    private static final String PNG_STDOUT = "png:-";
     private static final String DENSITY = "DENSITY"; //$NON-NLS-1$
     private static final String INPUT = "INPUT"; //$NON-NLS-1$
 
@@ -55,7 +74,7 @@ public class ExternalImageConverter implements Closeable {
     private static final int sampleFactor = 2;
 
     private static String[] CMD = { "magick", "convert", "-limit", THREAD, NUM_THREADS, "-density", DENSITY, "-sample", //$NON-NLS-1$ //$NON-NLS-2$ //$NON-NLS-3$ //$NON-NLS-4$ //$NON-NLS-5$
-            SAMPLE_GEOMETRY, "-resize", RESIZE_GEOMETRY, INPUT, "png:-" }; //$NON-NLS-1$ //$NON-NLS-2$ //$NON-NLS-3$
+            SAMPLE_GEOMETRY, "-resize", RESIZE_GEOMETRY, INPUT, PNG_STDOUT }; //$NON-NLS-1$ //$NON-NLS-2$
 
     private final String winToolPathPrefix;
     private final String toolPath;
@@ -67,6 +86,15 @@ public class ExternalImageConverter implements Closeable {
     private final int minTimeout;
     private final int timeoutPerMB;
     private final File tmpDir;
+
+    private final boolean useLibrary;
+
+    /**
+     * Converter calling the ImageMagick library, or null to start processes; see
+     * {@link #getLibraryConverter()}.
+     */
+    private volatile ImageMagickConverter libraryConverter;
+    private volatile boolean libraryChecked;
 
     private int numThreads = 1;
 
@@ -111,12 +139,69 @@ public class ExternalImageConverter implements Closeable {
                 : winToolPathPrefix + File.separatorChar + "tools" //$NON-NLS-1$
                         + File.separatorChar + (useGM ? "graphicsmagick" : "imagemagick"); //$NON-NLS-1$ //$NON-NLS-2$
 
-        adjustCommand(toolPath, useGM);
+        useLibrary = Boolean.valueOf(System.getProperty(useLibraryProp, "true").trim());
     }
 
+    /**
+     * The converter calling the ImageMagick library, or null if processes are
+     * used. The library is loaded on first use, not when this is created (for
+     * instance by a viewer, while the UI starts).
+     */
+    private ImageMagickConverter getLibraryConverter() {
+        if (!libraryChecked) {
+            synchronized (this) {
+                if (!libraryChecked) {
+                    if (enabled && useLibrary && !useGM) {
+                        libraryConverter = createLibraryConverter();
+                    }
+                    libraryChecked = true;
+                }
+            }
+        }
+        return libraryConverter;
+    }
+
+    private ImageMagickConverter createLibraryConverter() {
+        File dir = toolPath.isEmpty() ? null : new File(toolPath);
+        long areaLimit = 0;
+        try {
+            // megapixels, like the "MP" suffix of MAGICK_AREA_LIMIT
+            areaLimit = Math.round(Double.parseDouble(magickAreaLimit.replace("MP", "")) * 1_000_000);
+        } catch (NumberFormatException e) {
+            logger.warn("Invalid ImageMagick area limit: {}", magickAreaLimit);
+        }
+        ImageMagickLibrary library = ImageMagickLibrary.get(dir, areaLimit, tmpDir);
+        return library != null ? new ImageMagickConverter(library, tmpDir) : null;
+    }
+
+    /**
+     * Whether images are converted by the ImageMagick library, in-process. Loads
+     * the library if not done yet.
+     */
+    public boolean isUsingLibrary() {
+        return getLibraryConverter() != null;
+    }
+
+    /**
+     * Whether toolPath has the "dll" build of ImageMagick, with its coder modules
+     * in separate DLLs.
+     */
+    private static boolean isModulesBuild(String toolPath) {
+        return !toolPath.isEmpty() && new File(toolPath, "modules").isDirectory();
+    }
+
+    /**
+     * Adjusts the command to the installed tool, once, when processes are first
+     * needed.
+     */
     private static synchronized void adjustCommand(String toolPath, boolean useGM) {
         if (commandAdjusted) {
             return;
+        }
+        if (!useGM && isModulesBuild(toolPath)) {
+            // the "dll" build of ImageMagick 7.1.2 writes nothing to png:- (stdout),
+            // the same file descriptor works
+            CMD[CMD.length - 1] = "png:fd:1";
         }
         if (useGM) {
             CMD[0] = "gm";
@@ -225,12 +310,36 @@ public class ExternalImageConverter implements Closeable {
         pb.environment().put(MAGICK_AREA_LIMIT, magickAreaLimit);
         if (!useGM && !toolPath.isEmpty())
             pb.environment().put(MAGICK_CONFIGURE_PATH, toolPath);
+        if (!useGM && isModulesBuild(toolPath)) {
+            // The "dll" build finds its coder modules through these variables or the
+            // registry (written by its installer), and loads them without searching
+            // the folder of their CORE_RL_*.dll dependencies, so it must be in the PATH
+            File modules = new File(toolPath, "modules");
+            pb.environment().put(MAGICK_CODER_MODULE_PATH, new File(modules, "coders").getPath());
+            pb.environment().put(MAGICK_FILTER_MODULE_PATH, new File(modules, "filters").getPath());
+            String path = pb.environment().get("PATH");
+            pb.environment().put("PATH", path == null ? toolPath : toolPath + File.pathSeparator + path);
+        }
     }
 
     public Dimension getDimension(InputStream in) {
         if (!enabled)
             return null;
 
+        ImageMagickConverter libraryConverter = getLibraryConverter();
+        if (libraryConverter != null) {
+            try {
+                return libraryConverter.getDimension(in, null, minTimeout * 1000L);
+            } catch (TimeoutException | IOException e) {
+                clearInterrupt();
+                return null;
+            } catch (RuntimeException e) {
+                logger.warn("Error reading image dimensions with ImageMagick", e);
+                return null;
+            }
+        }
+
+        adjustCommand(toolPath, useGM);
         ProcessBuilder pb = new ProcessBuilder();
         setProcessEnvironment(pb);
 
@@ -269,6 +378,12 @@ public class ExternalImageConverter implements Closeable {
         if (!enabled)
             return null;
 
+        ImageMagickConverter libraryConverter = getLibraryConverter();
+        if (libraryConverter != null) {
+            return getImageWithLibrary(libraryConverter, objIn, maxDim, highRes, imageSize, throwTimeout);
+        }
+
+        adjustCommand(toolPath, useGM);
         ProcessBuilder pb = new ProcessBuilder();
         setProcessEnvironment(pb);
 
@@ -320,6 +435,47 @@ public class ExternalImageConverter implements Closeable {
             }
         }
         return result;
+    }
+
+    /**
+     * Same as the process path: the same timeout, a TimeoutException or null when
+     * it passes, and null if the image can't be read.
+     */
+    private BufferedImage getImageWithLibrary(ImageMagickConverter libraryConverter, Object objIn, int maxDim,
+            boolean highRes, Long imageSize, boolean throwTimeout) throws TimeoutException {
+        int timeout = getTotalTimeout(imageSize);
+        if (highRes)
+            timeout *= 2;
+        int density = highRes ? highDensity : lowDensity;
+        try {
+            if (objIn instanceof File) {
+                return libraryConverter.getImage((File) objIn, maxDim, density, timeout * 1000L);
+            }
+            return libraryConverter.getImage((InputStream) objIn, imageSize, maxDim, density, timeout * 1000L);
+        } catch (TimeoutException e) {
+            clearInterrupt();
+            if (throwTimeout) {
+                throw e;
+            }
+            logger.warn("Timeout converting image with ImageMagick, elapsed {} s.", timeout);
+            return null;
+        } catch (IOException e) {
+            // error reading the input, like when sending it to a process
+            logger.debug("Error reading image to convert", e);
+            return null;
+        } catch (RuntimeException e) {
+            logger.warn("Error converting image with ImageMagick", e);
+            return null;
+        }
+    }
+
+    /**
+     * An interrupt cancels a conversion of the library like a timeout. The process
+     * path took it as an InterruptedException, which clears it: do the same, so
+     * the interrupted task finishes its item like before.
+     */
+    private static void clearInterrupt() {
+        Thread.interrupted();
     }
 
     public int getTotalTimeout(Long imageSize) {
