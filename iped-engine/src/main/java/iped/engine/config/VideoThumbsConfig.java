@@ -54,8 +54,7 @@ public class VideoThumbsConfig extends AbstractTaskPropertiesConfig {
     private boolean verbose = false;
 
     /**
-     * Timeout to start an FFmpeg helper process: the first one can take long, as
-     * the libraries are extracted to a cache folder.
+     * Timeout to start an FFmpeg helper process.
      */
     private int timeoutFirst = 180000;
 

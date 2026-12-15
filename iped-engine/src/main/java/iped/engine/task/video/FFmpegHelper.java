@@ -165,8 +165,7 @@ final class FFmpegHelper {
 
     /**
      * @param startTimeout
-     *            time a new helper has to start, in milliseconds. The first one may
-     *            take long: the libraries are extracted to a cache folder.
+     *            time a new helper has to start, in milliseconds.
      */
     static void configure(int startTimeout, boolean verbose) {
         FFmpegHelper.startTimeout = startTimeout;
@@ -327,11 +326,10 @@ final class FFmpegHelper {
         if (ChildProcessArgs.canPassOnCommandLine(errorFile)) {
             cmd.add("-XX:ErrorFile=" + errorFile);
         }
-        // Where JavaCPP finds or extracts the libraries, among other settings
-        for (String key : System.getProperties().stringPropertyNames()) {
-            if (key.startsWith("org.bytedeco.")) {
-                cmd.add(ChildProcessArgs.systemPropertyArg(key, System.getProperty(key)));
-            }
+        // Where the libraries are
+        File libraries = FFmpegLibs.getFolder();
+        if (libraries != null) {
+            cmd.add(ChildProcessArgs.systemPropertyArg(FFmpegLibs.PATH_PROPERTY, libraries.getAbsolutePath()));
         }
         cmd.addAll(ChildProcessArgs.tempDirArgs(System.getProperty("java.io.tmpdir"), env));
         cmd.addAll(getClasspathArgs());

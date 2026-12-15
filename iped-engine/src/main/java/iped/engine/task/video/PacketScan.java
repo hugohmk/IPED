@@ -1,6 +1,6 @@
 package iped.engine.task.video;
 
-import static org.bytedeco.ffmpeg.global.avutil.AV_NOPTS_VALUE;
+import static iped.engine.task.video.FFmpegHeaders.AV_NOPTS_VALUE;
 
 import java.util.ArrayList;
 import java.util.Arrays;

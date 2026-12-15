@@ -16,7 +16,7 @@ compression = 60
 # Timeouts (in seconds) of the FFmpeg helper processes.
 # Change with caution, as high values can slow down the processing of corrupted videos.
 # Low values can abort thumbnail extraction for valid videos.
-#    - Start of a helper process (the first one may take longer: the libraries are extracted to a cache folder).
+#    - Start of a helper process.
 #    - Metadata extraction
 #    - Thumbnail extraction (applied twice: to read the time range of the video, then to extract its frames)
 Timeouts = 300,15,45

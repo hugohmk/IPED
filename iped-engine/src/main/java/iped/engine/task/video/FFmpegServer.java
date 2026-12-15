@@ -14,9 +14,7 @@ import java.io.IOException;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 
-import org.bytedeco.ffmpeg.global.avutil;
-import org.bytedeco.javacpp.BytePointer;
-
+import iped.engine.task.video.FFmpegApi.Plane;
 import iped.utils.ChildProcessArgs;
 
 /**
@@ -96,8 +94,8 @@ public final class FFmpegServer {
         // What loading the libraries left in the heap: the helper needs little
         System.gc();
         out.writeByte(READY);
-        BytePointer version = avutil.av_version_info();
-        writeString(out, version == null ? "unknown" : version.getString());
+        String version = FFmpegApi.av_version_info();
+        writeString(out, version == null ? "unknown" : version);
         out.flush();
 
         new FFmpegServer(in, out).run();
@@ -230,7 +228,7 @@ public final class FFmpegServer {
     /**
      * Sends a frame of packed BGR pixels.
      */
-    private void writeFrame(int width, int height, BytePointer data, int linesize) {
+    private void writeFrame(int width, int height, Plane pixels) {
         try {
             out.writeByte(FRAME);
             out.writeInt(width);
@@ -240,10 +238,9 @@ public final class FFmpegServer {
                 row = new byte[rowLength];
             }
             for (int y = 0; y < height; y++) {
-                data.position((long) y * linesize).get(row, 0, rowLength);
+                pixels.getRow(y, row, 0, rowLength);
                 out.write(row, 0, rowLength);
             }
-            data.position(0);
         } catch (IOException e) {
             throw new FrameWriteException(e);
         }

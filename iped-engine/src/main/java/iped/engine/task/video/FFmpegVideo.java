@@ -1,124 +1,129 @@
 package iped.engine.task.video;
 
-import static org.bytedeco.ffmpeg.avformat.AVIndexEntry.AVINDEX_KEYFRAME;
-import static org.bytedeco.ffmpeg.avutil.AVFrame.AV_FRAME_FLAG_KEY;
-import static org.bytedeco.ffmpeg.global.avcodec.AVDISCARD_ALL;
-import static org.bytedeco.ffmpeg.global.avcodec.AVDISCARD_DEFAULT;
-import static org.bytedeco.ffmpeg.global.avcodec.AVDISCARD_NONE;
-import static org.bytedeco.ffmpeg.global.avcodec.AVDISCARD_NONREF;
-import static org.bytedeco.ffmpeg.global.avcodec.AV_CODEC_CAP_FRAME_THREADS;
-import static org.bytedeco.ffmpeg.global.avcodec.AV_CODEC_ID_AMV;
-import static org.bytedeco.ffmpeg.global.avcodec.AV_CODEC_ID_DVVIDEO;
-import static org.bytedeco.ffmpeg.global.avcodec.AV_CODEC_ID_FLV1;
-import static org.bytedeco.ffmpeg.global.avcodec.AV_CODEC_ID_H263;
-import static org.bytedeco.ffmpeg.global.avcodec.AV_CODEC_ID_H263P;
-import static org.bytedeco.ffmpeg.global.avcodec.AV_CODEC_ID_H264;
-import static org.bytedeco.ffmpeg.global.avcodec.AV_CODEC_ID_HEVC;
-import static org.bytedeco.ffmpeg.global.avcodec.AV_CODEC_ID_JPEG2000;
-import static org.bytedeco.ffmpeg.global.avcodec.AV_CODEC_ID_MJPEG;
-import static org.bytedeco.ffmpeg.global.avcodec.AV_CODEC_ID_MJPEGB;
-import static org.bytedeco.ffmpeg.global.avcodec.AV_CODEC_ID_MPEG1VIDEO;
-import static org.bytedeco.ffmpeg.global.avcodec.AV_CODEC_ID_MPEG2VIDEO;
-import static org.bytedeco.ffmpeg.global.avcodec.AV_CODEC_ID_MPEG4;
-import static org.bytedeco.ffmpeg.global.avcodec.AV_CODEC_ID_MSMPEG4V1;
-import static org.bytedeco.ffmpeg.global.avcodec.AV_CODEC_ID_MSMPEG4V2;
-import static org.bytedeco.ffmpeg.global.avcodec.AV_CODEC_ID_MSMPEG4V3;
-import static org.bytedeco.ffmpeg.global.avcodec.AV_CODEC_ID_RV30;
-import static org.bytedeco.ffmpeg.global.avcodec.AV_CODEC_ID_RV40;
-import static org.bytedeco.ffmpeg.global.avcodec.AV_CODEC_ID_SP5X;
-import static org.bytedeco.ffmpeg.global.avcodec.AV_CODEC_ID_SVQ3;
-import static org.bytedeco.ffmpeg.global.avcodec.AV_CODEC_ID_THP;
-import static org.bytedeco.ffmpeg.global.avcodec.AV_CODEC_ID_VC1;
-import static org.bytedeco.ffmpeg.global.avcodec.AV_CODEC_ID_WMV1;
-import static org.bytedeco.ffmpeg.global.avcodec.AV_CODEC_ID_WMV2;
-import static org.bytedeco.ffmpeg.global.avcodec.AV_CODEC_ID_WMV3;
-import static org.bytedeco.ffmpeg.global.avcodec.AV_CODEC_PROP_INTRA_ONLY;
-import static org.bytedeco.ffmpeg.global.avcodec.AV_PKT_DATA_DISPLAYMATRIX;
-import static org.bytedeco.ffmpeg.global.avcodec.AV_PKT_DATA_FRAME_CROPPING;
-import static org.bytedeco.ffmpeg.global.avcodec.AV_PKT_DATA_PALETTE;
-import static org.bytedeco.ffmpeg.global.avcodec.AV_PKT_FLAG_DISCARD;
-import static org.bytedeco.ffmpeg.global.avcodec.AV_PKT_FLAG_KEY;
-import static org.bytedeco.ffmpeg.global.avcodec.av_packet_alloc;
-import static org.bytedeco.ffmpeg.global.avcodec.av_packet_free;
-import static org.bytedeco.ffmpeg.global.avcodec.av_packet_get_side_data;
-import static org.bytedeco.ffmpeg.global.avcodec.av_packet_new_side_data;
-import static org.bytedeco.ffmpeg.global.avcodec.av_packet_side_data_get;
-import static org.bytedeco.ffmpeg.global.avcodec.av_packet_unref;
-import static org.bytedeco.ffmpeg.global.avcodec.avcodec_alloc_context3;
-import static org.bytedeco.ffmpeg.global.avcodec.avcodec_descriptor_get;
-import static org.bytedeco.ffmpeg.global.avcodec.avcodec_find_decoder;
-import static org.bytedeco.ffmpeg.global.avcodec.avcodec_flush_buffers;
-import static org.bytedeco.ffmpeg.global.avcodec.avcodec_free_context;
-import static org.bytedeco.ffmpeg.global.avcodec.avcodec_open2;
-import static org.bytedeco.ffmpeg.global.avcodec.avcodec_parameters_to_context;
-import static org.bytedeco.ffmpeg.global.avcodec.avcodec_receive_frame;
-import static org.bytedeco.ffmpeg.global.avcodec.avcodec_send_packet;
-import static org.bytedeco.ffmpeg.global.avfilter.AV_BUFFERSINK_FLAG_NO_REQUEST;
-import static org.bytedeco.ffmpeg.global.avfilter.AV_BUFFERSRC_FLAG_NO_CHECK_FORMAT;
-import static org.bytedeco.ffmpeg.global.avfilter.AV_BUFFERSRC_FLAG_PUSH;
-import static org.bytedeco.ffmpeg.global.avfilter.av_buffersink_get_frame_flags;
-import static org.bytedeco.ffmpeg.global.avfilter.av_buffersrc_add_frame_flags;
-import static org.bytedeco.ffmpeg.global.avfilter.av_buffersrc_parameters_alloc;
-import static org.bytedeco.ffmpeg.global.avfilter.av_buffersrc_parameters_set;
-import static org.bytedeco.ffmpeg.global.avfilter.avfilter_get_by_name;
-import static org.bytedeco.ffmpeg.global.avfilter.avfilter_graph_alloc;
-import static org.bytedeco.ffmpeg.global.avfilter.avfilter_graph_alloc_filter;
-import static org.bytedeco.ffmpeg.global.avfilter.avfilter_graph_config;
-import static org.bytedeco.ffmpeg.global.avfilter.avfilter_graph_free;
-import static org.bytedeco.ffmpeg.global.avfilter.avfilter_graph_parse2;
-import static org.bytedeco.ffmpeg.global.avfilter.avfilter_init_dict;
-import static org.bytedeco.ffmpeg.global.avfilter.avfilter_inout_free;
-import static org.bytedeco.ffmpeg.global.avfilter.avfilter_link;
-import static org.bytedeco.ffmpeg.global.avformat.AVFMT_GENERIC_INDEX;
-import static org.bytedeco.ffmpeg.global.avformat.AV_DISPOSITION_ATTACHED_PIC;
-import static org.bytedeco.ffmpeg.global.avformat.AV_DISPOSITION_TIMED_THUMBNAILS;
-import static org.bytedeco.ffmpeg.global.avformat.AVSEEK_FLAG_BACKWARD;
-import static org.bytedeco.ffmpeg.global.avformat.AVSEEK_FLAG_BYTE;
-import static org.bytedeco.ffmpeg.global.avformat.av_find_best_stream;
-import static org.bytedeco.ffmpeg.global.avformat.av_guess_frame_rate;
-import static org.bytedeco.ffmpeg.global.avformat.av_index_search_timestamp;
-import static org.bytedeco.ffmpeg.global.avformat.av_read_frame;
-import static org.bytedeco.ffmpeg.global.avformat.avformat_find_stream_info;
-import static org.bytedeco.ffmpeg.global.avformat.avformat_index_get_entries_count;
-import static org.bytedeco.ffmpeg.global.avformat.avformat_index_get_entry;
-import static org.bytedeco.ffmpeg.global.avformat.avformat_seek_file;
-import static org.bytedeco.ffmpeg.global.avutil.AVPALETTE_SIZE;
-import static org.bytedeco.ffmpeg.global.avutil.AVERROR_EAGAIN;
-import static org.bytedeco.ffmpeg.global.avutil.AVERROR_EOF;
-import static org.bytedeco.ffmpeg.global.avutil.AVERROR_EXIT;
-import static org.bytedeco.ffmpeg.global.avutil.AVMEDIA_TYPE_VIDEO;
-import static org.bytedeco.ffmpeg.global.avutil.AV_FRAME_CROP_UNALIGNED;
-import static org.bytedeco.ffmpeg.global.avutil.AV_FRAME_DATA_DISPLAYMATRIX;
-import static org.bytedeco.ffmpeg.global.avutil.AV_NOPTS_VALUE;
-import static org.bytedeco.ffmpeg.global.avutil.AV_PIX_FMT_BGR24;
-import static org.bytedeco.ffmpeg.global.avutil.AV_PIX_FMT_NONE;
-import static org.bytedeco.ffmpeg.global.avutil.AVCOL_RANGE_NB;
-import static org.bytedeco.ffmpeg.global.avutil.AVCOL_RANGE_UNSPECIFIED;
-import static org.bytedeco.ffmpeg.global.avutil.AVCOL_SPC_RESERVED;
-import static org.bytedeco.ffmpeg.global.avutil.AVCOL_SPC_UNSPECIFIED;
-import static org.bytedeco.ffmpeg.global.avutil.AV_TIME_BASE;
-import static org.bytedeco.ffmpeg.global.avutil.AVCOL_PRI_RESERVED;
-import static org.bytedeco.ffmpeg.global.avutil.AVCOL_PRI_RESERVED0;
-import static org.bytedeco.ffmpeg.global.avutil.AVCOL_PRI_UNSPECIFIED;
-import static org.bytedeco.ffmpeg.global.avutil.AVCOL_TRC_RESERVED;
-import static org.bytedeco.ffmpeg.global.avutil.AVCOL_TRC_RESERVED0;
-import static org.bytedeco.ffmpeg.global.avutil.AVCOL_TRC_UNSPECIFIED;
-import static org.bytedeco.ffmpeg.global.avutil.av_color_primaries_name;
-import static org.bytedeco.ffmpeg.global.avutil.av_color_space_name;
-import static org.bytedeco.ffmpeg.global.avutil.av_color_transfer_name;
-import static org.bytedeco.ffmpeg.global.avutil.av_dict_free;
-import static org.bytedeco.ffmpeg.global.avutil.av_dict_iterate;
-import static org.bytedeco.ffmpeg.global.avutil.av_dict_set;
-import static org.bytedeco.ffmpeg.global.avutil.av_display_rotation_get;
-import static org.bytedeco.ffmpeg.global.avutil.av_frame_alloc;
-import static org.bytedeco.ffmpeg.global.avutil.av_frame_apply_cropping;
-import static org.bytedeco.ffmpeg.global.avutil.av_frame_free;
-import static org.bytedeco.ffmpeg.global.avutil.av_frame_get_side_data;
-import static org.bytedeco.ffmpeg.global.avutil.av_frame_move_ref;
-import static org.bytedeco.ffmpeg.global.avutil.av_frame_remove_side_data;
-import static org.bytedeco.ffmpeg.global.avutil.av_frame_unref;
-import static org.bytedeco.ffmpeg.global.avutil.av_free;
-import static org.bytedeco.ffmpeg.global.avutil.av_rescale;
+import static iped.engine.task.video.FFmpegApi.av_buffersink_get_frame_flags;
+import static iped.engine.task.video.FFmpegApi.av_buffersrc_add_frame_flags;
+import static iped.engine.task.video.FFmpegApi.av_buffersrc_parameters_alloc;
+import static iped.engine.task.video.FFmpegApi.av_buffersrc_parameters_set;
+import static iped.engine.task.video.FFmpegApi.av_color_primaries_name;
+import static iped.engine.task.video.FFmpegApi.av_color_space_name;
+import static iped.engine.task.video.FFmpegApi.av_color_transfer_name;
+import static iped.engine.task.video.FFmpegApi.av_dict_free;
+import static iped.engine.task.video.FFmpegApi.av_dict_iterate;
+import static iped.engine.task.video.FFmpegApi.av_dict_set;
+import static iped.engine.task.video.FFmpegApi.av_display_rotation_get;
+import static iped.engine.task.video.FFmpegApi.av_find_best_stream;
+import static iped.engine.task.video.FFmpegApi.av_frame_alloc;
+import static iped.engine.task.video.FFmpegApi.av_frame_apply_cropping;
+import static iped.engine.task.video.FFmpegApi.av_frame_free;
+import static iped.engine.task.video.FFmpegApi.av_frame_get_side_data;
+import static iped.engine.task.video.FFmpegApi.av_frame_move_ref;
+import static iped.engine.task.video.FFmpegApi.av_frame_remove_side_data;
+import static iped.engine.task.video.FFmpegApi.av_frame_unref;
+import static iped.engine.task.video.FFmpegApi.av_free;
+import static iped.engine.task.video.FFmpegApi.av_guess_frame_rate;
+import static iped.engine.task.video.FFmpegApi.av_index_search_timestamp;
+import static iped.engine.task.video.FFmpegApi.av_packet_alloc;
+import static iped.engine.task.video.FFmpegApi.av_packet_free;
+import static iped.engine.task.video.FFmpegApi.av_packet_get_side_data;
+import static iped.engine.task.video.FFmpegApi.av_packet_new_side_data;
+import static iped.engine.task.video.FFmpegApi.av_packet_side_data_get;
+import static iped.engine.task.video.FFmpegApi.av_packet_unref;
+import static iped.engine.task.video.FFmpegApi.av_read_frame;
+import static iped.engine.task.video.FFmpegApi.av_rescale;
+import static iped.engine.task.video.FFmpegApi.avcodec_alloc_context3;
+import static iped.engine.task.video.FFmpegApi.avcodec_descriptor_get;
+import static iped.engine.task.video.FFmpegApi.avcodec_find_decoder;
+import static iped.engine.task.video.FFmpegApi.avcodec_flush_buffers;
+import static iped.engine.task.video.FFmpegApi.avcodec_free_context;
+import static iped.engine.task.video.FFmpegApi.avcodec_open2;
+import static iped.engine.task.video.FFmpegApi.avcodec_parameters_to_context;
+import static iped.engine.task.video.FFmpegApi.avcodec_receive_frame;
+import static iped.engine.task.video.FFmpegApi.avcodec_send_packet;
+import static iped.engine.task.video.FFmpegApi.avfilter_get_by_name;
+import static iped.engine.task.video.FFmpegApi.avfilter_graph_alloc;
+import static iped.engine.task.video.FFmpegApi.avfilter_graph_alloc_filter;
+import static iped.engine.task.video.FFmpegApi.avfilter_graph_config;
+import static iped.engine.task.video.FFmpegApi.avfilter_graph_free;
+import static iped.engine.task.video.FFmpegApi.avfilter_graph_parse2;
+import static iped.engine.task.video.FFmpegApi.avfilter_init_dict;
+import static iped.engine.task.video.FFmpegApi.avfilter_inout_free;
+import static iped.engine.task.video.FFmpegApi.avfilter_link;
+import static iped.engine.task.video.FFmpegApi.avformat_find_stream_info;
+import static iped.engine.task.video.FFmpegApi.avformat_index_get_entries_count;
+import static iped.engine.task.video.FFmpegApi.avformat_index_get_entry;
+import static iped.engine.task.video.FFmpegApi.avformat_seek_file;
+import static iped.engine.task.video.FFmpegApi.bytes;
+import static iped.engine.task.video.FFmpegApi.ints;
+import static iped.engine.task.video.FFmpegApi.putBytes;
+import static iped.engine.task.video.FFmpegHeaders.AVCOL_PRI_RESERVED;
+import static iped.engine.task.video.FFmpegHeaders.AVCOL_PRI_RESERVED0;
+import static iped.engine.task.video.FFmpegHeaders.AVCOL_PRI_UNSPECIFIED;
+import static iped.engine.task.video.FFmpegHeaders.AVCOL_RANGE_NB;
+import static iped.engine.task.video.FFmpegHeaders.AVCOL_RANGE_UNSPECIFIED;
+import static iped.engine.task.video.FFmpegHeaders.AVCOL_SPC_RESERVED;
+import static iped.engine.task.video.FFmpegHeaders.AVCOL_SPC_UNSPECIFIED;
+import static iped.engine.task.video.FFmpegHeaders.AVCOL_TRC_RESERVED;
+import static iped.engine.task.video.FFmpegHeaders.AVCOL_TRC_RESERVED0;
+import static iped.engine.task.video.FFmpegHeaders.AVCOL_TRC_UNSPECIFIED;
+import static iped.engine.task.video.FFmpegHeaders.AVDISCARD_ALL;
+import static iped.engine.task.video.FFmpegHeaders.AVDISCARD_DEFAULT;
+import static iped.engine.task.video.FFmpegHeaders.AVDISCARD_NONE;
+import static iped.engine.task.video.FFmpegHeaders.AVDISCARD_NONREF;
+import static iped.engine.task.video.FFmpegHeaders.AVERROR_EAGAIN;
+import static iped.engine.task.video.FFmpegHeaders.AVERROR_EOF;
+import static iped.engine.task.video.FFmpegHeaders.AVERROR_EXIT;
+import static iped.engine.task.video.FFmpegHeaders.AVFMT_GENERIC_INDEX;
+import static iped.engine.task.video.FFmpegHeaders.AVINDEX_KEYFRAME;
+import static iped.engine.task.video.FFmpegHeaders.AVMEDIA_TYPE_VIDEO;
+import static iped.engine.task.video.FFmpegHeaders.AVPALETTE_SIZE;
+import static iped.engine.task.video.FFmpegHeaders.AVSEEK_FLAG_BACKWARD;
+import static iped.engine.task.video.FFmpegHeaders.AVSEEK_FLAG_BYTE;
+import static iped.engine.task.video.FFmpegHeaders.AV_BUFFERSINK_FLAG_NO_REQUEST;
+import static iped.engine.task.video.FFmpegHeaders.AV_BUFFERSRC_FLAG_NO_CHECK_FORMAT;
+import static iped.engine.task.video.FFmpegHeaders.AV_BUFFERSRC_FLAG_PUSH;
+import static iped.engine.task.video.FFmpegHeaders.AV_CODEC_CAP_FRAME_THREADS;
+import static iped.engine.task.video.FFmpegHeaders.AV_CODEC_ID_AMV;
+import static iped.engine.task.video.FFmpegHeaders.AV_CODEC_ID_DVVIDEO;
+import static iped.engine.task.video.FFmpegHeaders.AV_CODEC_ID_FLV1;
+import static iped.engine.task.video.FFmpegHeaders.AV_CODEC_ID_H263;
+import static iped.engine.task.video.FFmpegHeaders.AV_CODEC_ID_H263P;
+import static iped.engine.task.video.FFmpegHeaders.AV_CODEC_ID_H264;
+import static iped.engine.task.video.FFmpegHeaders.AV_CODEC_ID_HEVC;
+import static iped.engine.task.video.FFmpegHeaders.AV_CODEC_ID_JPEG2000;
+import static iped.engine.task.video.FFmpegHeaders.AV_CODEC_ID_MJPEG;
+import static iped.engine.task.video.FFmpegHeaders.AV_CODEC_ID_MJPEGB;
+import static iped.engine.task.video.FFmpegHeaders.AV_CODEC_ID_MPEG1VIDEO;
+import static iped.engine.task.video.FFmpegHeaders.AV_CODEC_ID_MPEG2VIDEO;
+import static iped.engine.task.video.FFmpegHeaders.AV_CODEC_ID_MPEG4;
+import static iped.engine.task.video.FFmpegHeaders.AV_CODEC_ID_MSMPEG4V1;
+import static iped.engine.task.video.FFmpegHeaders.AV_CODEC_ID_MSMPEG4V2;
+import static iped.engine.task.video.FFmpegHeaders.AV_CODEC_ID_MSMPEG4V3;
+import static iped.engine.task.video.FFmpegHeaders.AV_CODEC_ID_RV30;
+import static iped.engine.task.video.FFmpegHeaders.AV_CODEC_ID_RV40;
+import static iped.engine.task.video.FFmpegHeaders.AV_CODEC_ID_SP5X;
+import static iped.engine.task.video.FFmpegHeaders.AV_CODEC_ID_SVQ3;
+import static iped.engine.task.video.FFmpegHeaders.AV_CODEC_ID_THP;
+import static iped.engine.task.video.FFmpegHeaders.AV_CODEC_ID_VC1;
+import static iped.engine.task.video.FFmpegHeaders.AV_CODEC_ID_WMV1;
+import static iped.engine.task.video.FFmpegHeaders.AV_CODEC_ID_WMV2;
+import static iped.engine.task.video.FFmpegHeaders.AV_CODEC_ID_WMV3;
+import static iped.engine.task.video.FFmpegHeaders.AV_CODEC_PROP_INTRA_ONLY;
+import static iped.engine.task.video.FFmpegHeaders.AV_DISPOSITION_ATTACHED_PIC;
+import static iped.engine.task.video.FFmpegHeaders.AV_DISPOSITION_TIMED_THUMBNAILS;
+import static iped.engine.task.video.FFmpegHeaders.AV_FRAME_CROP_UNALIGNED;
+import static iped.engine.task.video.FFmpegHeaders.AV_FRAME_DATA_DISPLAYMATRIX;
+import static iped.engine.task.video.FFmpegHeaders.AV_FRAME_FLAG_KEY;
+import static iped.engine.task.video.FFmpegHeaders.AV_NOPTS_VALUE;
+import static iped.engine.task.video.FFmpegHeaders.AV_PIX_FMT_BGR24;
+import static iped.engine.task.video.FFmpegHeaders.AV_PIX_FMT_NONE;
+import static iped.engine.task.video.FFmpegHeaders.AV_PKT_DATA_DISPLAYMATRIX;
+import static iped.engine.task.video.FFmpegHeaders.AV_PKT_DATA_FRAME_CROPPING;
+import static iped.engine.task.video.FFmpegHeaders.AV_PKT_DATA_PALETTE;
+import static iped.engine.task.video.FFmpegHeaders.AV_PKT_FLAG_DISCARD;
+import static iped.engine.task.video.FFmpegHeaders.AV_PKT_FLAG_KEY;
+import static iped.engine.task.video.FFmpegHeaders.AV_TIME_BASE;
+import static java.lang.foreign.ValueLayout.ADDRESS;
+import static java.lang.foreign.ValueLayout.JAVA_LONG;
 
 import java.awt.Dimension;
 import java.io.Closeable;
@@ -126,41 +131,38 @@ import java.io.DataInput;
 import java.io.DataOutput;
 import java.io.File;
 import java.io.IOException;
+import java.lang.foreign.Arena;
+import java.lang.foreign.MemorySegment;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
-import java.util.Locale;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
-import org.bytedeco.ffmpeg.avcodec.AVCodec;
-import org.bytedeco.ffmpeg.avcodec.AVCodecContext;
-import org.bytedeco.ffmpeg.avcodec.AVCodecDescriptor;
-import org.bytedeco.ffmpeg.avcodec.AVCodecParameters;
-import org.bytedeco.ffmpeg.avcodec.AVPacket;
-import org.bytedeco.ffmpeg.avcodec.AVPacketSideData;
-import org.bytedeco.ffmpeg.avfilter.AVBufferSrcParameters;
-import org.bytedeco.ffmpeg.avfilter.AVFilterContext;
-import org.bytedeco.ffmpeg.avfilter.AVFilterGraph;
-import org.bytedeco.ffmpeg.avfilter.AVFilterInOut;
-import org.bytedeco.ffmpeg.avformat.AVFormatContext;
-import org.bytedeco.ffmpeg.avformat.AVIndexEntry;
-import org.bytedeco.ffmpeg.avformat.AVStream;
-import org.bytedeco.ffmpeg.avutil.AVDictionary;
-import org.bytedeco.ffmpeg.avutil.AVDictionaryEntry;
-import org.bytedeco.ffmpeg.avutil.AVFrame;
-import org.bytedeco.ffmpeg.avutil.AVFrameSideData;
-import org.bytedeco.ffmpeg.avutil.AVRational;
-import org.bytedeco.javacpp.BytePointer;
-import org.bytedeco.javacpp.IntPointer;
-import org.bytedeco.javacpp.PointerPointer;
-import org.bytedeco.javacpp.PointerScope;
-import org.bytedeco.javacpp.SizeTPointer;
+import iped.engine.task.video.FFmpegApi.AVBufferSrcParameters;
+import iped.engine.task.video.FFmpegApi.AVCodec;
+import iped.engine.task.video.FFmpegApi.AVCodecContext;
+import iped.engine.task.video.FFmpegApi.AVCodecDescriptor;
+import iped.engine.task.video.FFmpegApi.AVCodecParameters;
+import iped.engine.task.video.FFmpegApi.AVDictionary;
+import iped.engine.task.video.FFmpegApi.AVDictionaryEntry;
+import iped.engine.task.video.FFmpegApi.AVFilterContext;
+import iped.engine.task.video.FFmpegApi.AVFilterGraph;
+import iped.engine.task.video.FFmpegApi.AVFilterInOut;
+import iped.engine.task.video.FFmpegApi.AVFormatContext;
+import iped.engine.task.video.FFmpegApi.AVFrame;
+import iped.engine.task.video.FFmpegApi.AVFrameSideData;
+import iped.engine.task.video.FFmpegApi.AVIndexEntry;
+import iped.engine.task.video.FFmpegApi.AVPacket;
+import iped.engine.task.video.FFmpegApi.AVPacketSideData;
+import iped.engine.task.video.FFmpegApi.AVRational;
+import iped.engine.task.video.FFmpegApi.AVStream;
+import iped.engine.task.video.FFmpegApi.Plane;
 
 /**
  * A video opened with the FFmpeg libraries, to read its information and to
@@ -459,7 +461,7 @@ final class FFmpegVideo implements Closeable {
      * Receives the frames extracted, as packed BGR pixels.
      */
     interface FrameSink {
-        void frame(int width, int height, BytePointer data, int linesize);
+        void frame(int width, int height, Plane pixels);
     }
 
     /**
@@ -569,7 +571,8 @@ final class FFmpegVideo implements Closeable {
     private final FFmpegLibs.Reader reader;
     private final String name;
     private final long length;
-    private final PointerScope scope = new PointerScope();
+    // Native memory used while the video is open
+    private final Arena arena = Arena.ofConfined();
     private AVFormatContext input;
     private int streamIndex = -1;
     private AVStream stream;
@@ -637,8 +640,8 @@ final class FFmpegVideo implements Closeable {
     // gets it again after seeking
     private final List<Palette> palettes = new ArrayList<>();
     private boolean needPalette;
-    // Allocated once the libraries are loaded
-    private SizeTPointer sideDataSize;
+    // Size of the side data of a packet, a native size_t
+    private MemorySegment sideDataSize;
     // If the packets flagged as keyframes are checked by the decoder, as almost
     // all of them are, and if one was not a keyframe
     private boolean validateKeys;
@@ -796,7 +799,7 @@ final class FFmpegVideo implements Closeable {
             return false;
         }
         // What it does not find may be found when decoding
-        avformat_find_stream_info(input, (PointerPointer<?>) null);
+        avformat_find_stream_info(input);
         return true;
     }
 
@@ -805,7 +808,8 @@ final class FFmpegVideo implements Closeable {
      * among those it can decode.
      */
     private void chooseStream() {
-        int index = av_find_best_stream(input, AVMEDIA_TYPE_VIDEO, -1, -1, new PointerPointer<AVCodec>(1L), 0);
+        // With a pointer for its decoder, it chooses among those that have one
+        int index = av_find_best_stream(input, AVMEDIA_TYPE_VIDEO, -1, -1, arena.allocate(ADDRESS), 0);
         if (index >= 0 && isPicture(input.streams(index))) {
             // A picture, e.g. a cover, only if there is no video
             for (int i = 0; i < input.nb_streams(); i++) {
@@ -860,8 +864,8 @@ final class FFmpegVideo implements Closeable {
         }
         AVCodecDescriptor descriptor = avcodec_descriptor_get(parameters.codec_id());
         if (descriptor != null) {
-            info.format = descriptor.name().getString();
-            info.codec = descriptor.long_name() == null ? null : descriptor.long_name().getString();
+            info.format = descriptor.name();
+            info.codec = descriptor.long_name();
         }
     }
 
@@ -881,7 +885,7 @@ final class FFmpegVideo implements Closeable {
             return 0;
         }
         // The angle is counterclockwise
-        double angle = av_display_rotation_get(new IntPointer(matrix.data()));
+        double angle = av_display_rotation_get(matrix.data());
         if (Double.isNaN(angle)) {
             return 0;
         }
@@ -892,8 +896,8 @@ final class FFmpegVideo implements Closeable {
     private static void putTags(AVDictionary dictionary, Map<String, String> tags) {
         AVDictionaryEntry entry = null;
         while ((entry = av_dict_iterate(dictionary, entry)) != null) {
-            String key = entry.key().getString(StandardCharsets.UTF_8).trim();
-            String value = entry.value().getString(StandardCharsets.UTF_8).trim();
+            String key = entry.key().trim();
+            String value = entry.value().trim();
             if (!key.isEmpty() && !value.isEmpty()) {
                 tags.put(key, value);
             }
@@ -1123,14 +1127,14 @@ final class FFmpegVideo implements Closeable {
      *         in the file.
      */
     private boolean isIndexShort(PacketScan scan) {
-        if (noIndex || scan.isTailOnly() || scan.isTimeout() || !input.iformat().name().getString().equals("avi")) {
+        if (noIndex || scan.isTailOnly() || scan.isTimeout() || !input.iformat().name().equals("avi")) {
             return false;
         }
         return stream.nb_frames() > 2 * scan.getPackets() + 2 && scan.getEndPosition() < length / 2;
     }
 
     private boolean isFragmented(PacketScan scan) {
-        if (!input.iformat().name().getString().startsWith("mov,") || info.fps <= 0) {
+        if (!input.iformat().name().startsWith("mov,") || info.fps <= 0) {
             return false;
         }
         double duration = scan.isComplete() ? scan.getEnd() - scan.getStart() : info.durationMs / 1000.0;
@@ -1138,7 +1142,7 @@ final class FFmpegVideo implements Closeable {
     }
 
     private boolean canSeekBytes() {
-        String name = input.iformat().name().getString();
+        String name = input.iformat().name();
         for (String format : name.split(",")) {
             if (BYTE_SEEK_FORMATS.contains(format)) {
                 return true;
@@ -1148,7 +1152,7 @@ final class FFmpegVideo implements Closeable {
     }
 
     private boolean isRaw() {
-        return RAW_FORMATS.contains(input.iformat().name().getString());
+        return RAW_FORMATS.contains(input.iformat().name());
     }
 
     /**
@@ -1292,10 +1296,10 @@ final class FFmpegVideo implements Closeable {
         // MOV and MP4 files has all the frames, unless the file is fragmented: then
         // only those of the fragments read.
         int entries = avformat_index_get_entries_count(stream);
-        boolean incomplete = input.iformat().name().getString().startsWith("mov,") && info.fps > 0
+        boolean incomplete = input.iformat().name().startsWith("mov,") && info.fps > 0
                 && entries < 0.5 * result.duration * info.fps;
         if (isIndexed() && entries > 1 && !incomplete) {
-            boolean mov = input.iformat().name().getString().startsWith("mov,");
+            boolean mov = input.iformat().name().startsWith("mov,");
             return new Keyframes() {
                 @Override
                 public double before(double time) {
@@ -1344,7 +1348,7 @@ final class FFmpegVideo implements Closeable {
             keys = scan.getKeyframeCount();
             total = scan.getTimedPackets();
         } else {
-            String format = input.iformat().name().getString();
+            String format = input.iformat().name();
             if (!format.startsWith("mov,") && !format.equals("avi")) {
                 return false;
             }
@@ -1368,7 +1372,7 @@ final class FFmpegVideo implements Closeable {
         if ((input.iformat().flags() & AVFMT_GENERIC_INDEX) != 0) {
             return false;
         }
-        String name = input.iformat().name().getString();
+        String name = input.iformat().name();
         for (String format : name.split(",")) {
             if (INDEXED_FORMATS.contains(format)) {
                 return true;
@@ -1399,8 +1403,7 @@ final class FFmpegVideo implements Closeable {
         if (stream.sample_aspect_ratio().num() != 0) {
             decoder.sample_aspect_ratio(stream.sample_aspect_ratio());
         }
-        sampleAspectRatio = new AVRational().num(decoder.sample_aspect_ratio().num())
-                .den(decoder.sample_aspect_ratio().den());
+        sampleAspectRatio = decoder.sample_aspect_ratio();
         frameRate = av_guess_frame_rate(input, stream, null);
         decoder.pkt_timebase(stream.time_base());
         // The frames are cropped here, so that it is not limited by the
@@ -1415,7 +1418,7 @@ final class FFmpegVideo implements Closeable {
         // decoded: only in dense decoding (see DENSE_MIN), else slice threads
         frameThreadsAllowed = canFrameThreads(codec);
         frameThreads = dense && frameThreadsAllowed && frameThreadCount > 1;
-        AVDictionary options = new AVDictionary(null);
+        AVDictionary options = new AVDictionary();
         if (frameThreads) {
             av_dict_set(options, "threads", String.valueOf(frameThreadCount), 0);
             av_dict_set(options, "thread_type", "frame", 0);
@@ -1551,8 +1554,7 @@ final class FFmpegVideo implements Closeable {
         if (parameters.codec_id() != AV_CODEC_ID_HEVC || parameters.extradata() == null || size <= 0) {
             return false;
         }
-        byte[] extradata = new byte[size];
-        parameters.extradata().get(extradata);
+        byte[] extradata = bytes(parameters.extradata(), size);
         return Boolean.TRUE.equals(HevcParameterSets.hasWavefronts(extradata));
     }
 
@@ -1804,7 +1806,7 @@ final class FFmpegVideo implements Closeable {
         } finally {
             av_frame_unref(thumb);
         }
-        if (!isBlack(filtered.data(0), filtered.linesize(0))) {
+        if (!isBlack(filtered.plane(0, outHeight))) {
             writeFiltered(filtered, time, keyframe, frameSink);
             return;
         }
@@ -1835,7 +1837,7 @@ final class FFmpegVideo implements Closeable {
             if (kept > time + EPSILON) {
                 try {
                     if (filter(candidate)) {
-                        if (!isBlack(filtered.data(0), filtered.linesize(0))) {
+                        if (!isBlack(filtered.plane(0, outHeight))) {
                             writeFiltered(filtered, kept, ", after black", frameSink);
                             return;
                         }
@@ -1859,24 +1861,19 @@ final class FFmpegVideo implements Closeable {
      * @return true if all the pixels of a packed BGR frame are about black,
      *         sampling some of them.
      */
-    private boolean isBlack(BytePointer data, int linesize) {
+    private boolean isBlack(Plane pixels) {
         int stepX = Math.max(1, outWidth / 64);
         int stepY = Math.max(1, outHeight / 64);
         byte[] row = new byte[outWidth * 3];
-        try {
-            for (int y = 0; y < outHeight; y += stepY) {
-                data.position((long) y * linesize).get(row, 0, row.length);
-                for (int x = 0; x < outWidth * 3; x += 3 * stepX) {
-                    if ((row[x] & 0xff) > MAX_BLACK || (row[x + 1] & 0xff) > MAX_BLACK
-                            || (row[x + 2] & 0xff) > MAX_BLACK) {
-                        return false;
-                    }
+        for (int y = 0; y < outHeight; y += stepY) {
+            pixels.getRow(y, row, 0, row.length);
+            for (int x = 0; x < outWidth * 3; x += 3 * stepX) {
+                if ((row[x] & 0xff) > MAX_BLACK || (row[x + 1] & 0xff) > MAX_BLACK || (row[x + 2] & 0xff) > MAX_BLACK) {
+                    return false;
                 }
             }
-            return true;
-        } finally {
-            data.position(0);
         }
+        return true;
     }
 
     /**
@@ -2482,7 +2479,7 @@ final class FFmpegVideo implements Closeable {
                 positioned = false;
                 return false;
             }
-            if (ret != AVERROR_EAGAIN()) {
+            if (ret != AVERROR_EAGAIN) {
                 // A frame with errors is skipped
                 continue;
             }
@@ -2555,10 +2552,10 @@ final class FFmpegVideo implements Closeable {
             return;
         }
         if (sideDataSize == null) {
-            sideDataSize = new SizeTPointer(1);
+            sideDataSize = arena.allocate(JAVA_LONG);
         }
-        BytePointer data = av_packet_get_side_data(packet, AV_PKT_DATA_PALETTE, sideDataSize);
-        if (data == null || data.isNull() || sideDataSize.get() < AVPALETTE_SIZE) {
+        MemorySegment data = av_packet_get_side_data(packet, AV_PKT_DATA_PALETTE, sideDataSize);
+        if (data == null || sideDataSize.get(JAVA_LONG, 0) < AVPALETTE_SIZE) {
             return;
         }
         long position = packet.pos();
@@ -2568,9 +2565,7 @@ final class FFmpegVideo implements Closeable {
             }
         }
         if (palettes.size() < MAX_PALETTES) {
-            byte[] colors = new byte[AVPALETTE_SIZE];
-            data.get(colors);
-            palettes.add(new Palette(position, colors));
+            palettes.add(new Palette(position, bytes(data, AVPALETTE_SIZE)));
         }
     }
 
@@ -2585,8 +2580,7 @@ final class FFmpegVideo implements Closeable {
             return;
         }
         if (packet.side_data_elems() > 0) {
-            BytePointer data = av_packet_get_side_data(packet, AV_PKT_DATA_PALETTE, (SizeTPointer) null);
-            if (data != null && !data.isNull()) {
+            if (av_packet_get_side_data(packet, AV_PKT_DATA_PALETTE, null) != null) {
                 return;
             }
         }
@@ -2600,9 +2594,9 @@ final class FFmpegVideo implements Closeable {
         if (chosen == null) {
             chosen = palettes.get(0);
         }
-        BytePointer data = av_packet_new_side_data(packet, AV_PKT_DATA_PALETTE, AVPALETTE_SIZE);
-        if (data != null && !data.isNull()) {
-            data.put(chosen.colors);
+        MemorySegment data = av_packet_new_side_data(packet, AV_PKT_DATA_PALETTE, AVPALETTE_SIZE);
+        if (data != null) {
+            putBytes(data, chosen.colors);
         }
     }
 
@@ -2713,7 +2707,7 @@ final class FFmpegVideo implements Closeable {
      */
     private void writeFiltered(AVFrame thumb, double time, String description, FrameSink frameSink) {
         try {
-            frameSink.frame(outWidth, outHeight, thumb.data(0), thumb.linesize(0));
+            frameSink.frame(outWidth, outHeight, thumb.plane(0, outHeight));
             result.frames++;
             lastWritten = Math.max(lastWritten, time);
             if (FFmpegLibs.isVerbose()) {
@@ -2758,8 +2752,7 @@ final class FFmpegVideo implements Closeable {
         AVFrameSideData sideData = av_frame_get_side_data(frame, AV_FRAME_DATA_DISPLAYMATRIX);
         int[] frameMatrix = null;
         if (sideData != null && sideData.size() >= 9 * Integer.BYTES) {
-            frameMatrix = new int[9];
-            new IntPointer(sideData.data()).get(frameMatrix);
+            frameMatrix = ints(sideData.data(), 9);
         }
         if (graph == null || format != frame.format() || frameWidth != frame.width() || frameHeight != frame.height()
                 || colorSpace != frame.colorspace() || colorRange != frame.color_range()
@@ -2792,7 +2785,7 @@ final class FFmpegVideo implements Closeable {
         check(av_buffersrc_add_frame_flags(source, frame, AV_BUFFERSRC_FLAG_PUSH | AV_BUFFERSRC_FLAG_NO_CHECK_FORMAT));
 
         int ret = av_buffersink_get_frame_flags(sink, filtered, AV_BUFFERSINK_FLAG_NO_REQUEST);
-        if (ret == AVERROR_EAGAIN() || ret == AVERROR_EOF) {
+        if (ret == AVERROR_EAGAIN || ret == AVERROR_EOF) {
             return false;
         }
         check(ret);
@@ -2804,7 +2797,7 @@ final class FFmpegVideo implements Closeable {
             }
             // Only a color: what decoders give for frames they could not
             // decode, e.g. encrypted
-            ok = !lastTry || !isFlat(filtered.data(0), filtered.linesize(0));
+            ok = !lastTry || !isFlat(filtered.plane(0, outHeight));
             return ok;
         } finally {
             if (!ok) {
@@ -2817,14 +2810,14 @@ final class FFmpegVideo implements Closeable {
      * @return true if all the pixels of a packed BGR frame have about the same
      *         color, sampling some of them.
      */
-    private boolean isFlat(BytePointer data, int linesize) {
+    private boolean isFlat(Plane pixels) {
         int stepX = Math.max(1, outWidth / 64);
         int stepY = Math.max(1, outHeight / 64);
         byte[] row = new byte[outWidth * 3];
         int[] min = { 255, 255, 255 };
         int[] max = { 0, 0, 0 };
         for (int y = 0; y < outHeight; y += stepY) {
-            data.position((long) y * linesize).get(row, 0, row.length);
+            pixels.getRow(y, row, 0, row.length);
             for (int x = 0; x < outWidth; x += stepX) {
                 for (int c = 0; c < 3; c++) {
                     int v = row[x * 3 + c] & 0xff;
@@ -2833,7 +2826,6 @@ final class FFmpegVideo implements Closeable {
                 }
             }
         }
-        data.position(0);
         return max[0] - min[0] <= 4 && max[1] - min[1] <= 4 && max[2] - min[2] <= 4;
     }
 
@@ -2874,13 +2866,13 @@ final class FFmpegVideo implements Closeable {
         int ret = av_buffersrc_parameters_set(source, parameters);
         av_free(parameters);
         check(ret);
-        check(avfilter_init_dict(source, (AVDictionary) null));
-        check(avfilter_init_dict(sink, (AVDictionary) null));
+        check(avfilter_init_dict(source, null));
+        check(avfilter_init_dict(sink, null));
 
         String filters = getCropFilter() + getRotationFilters() + "scale=" + outWidth + ":" + outHeight
                 + ",format=bgr24";
-        AVFilterInOut inputs = new AVFilterInOut(null);
-        AVFilterInOut outputs = new AVFilterInOut(null);
+        AVFilterInOut inputs = new AVFilterInOut();
+        AVFilterInOut outputs = new AVFilterInOut();
         try {
             check(avfilter_graph_parse2(graph, filters, inputs, outputs));
             check(avfilter_link(source, 0, inputs.filter_ctx(), inputs.pad_idx()));
@@ -2889,7 +2881,7 @@ final class FFmpegVideo implements Closeable {
             avfilter_inout_free(inputs);
             avfilter_inout_free(outputs);
         }
-        check(avfilter_graph_config(graph, null));
+        check(avfilter_graph_config(graph));
     }
 
     /**
@@ -2902,8 +2894,7 @@ final class FFmpegVideo implements Closeable {
         if (cropping == null || cropping.size() < 4 * Integer.BYTES) {
             return "";
         }
-        int[] crop = new int[4];
-        new IntPointer(cropping.data()).get(crop);
+        int[] crop = ints(cropping.data(), 4);
         if ((crop[0] | crop[1] | crop[2] | crop[3]) == 0) {
             return "";
         }
@@ -2979,6 +2970,6 @@ final class FFmpegVideo implements Closeable {
             FFmpegLibs.closeInput(input);
             input = null;
         }
-        scope.close();
+        arena.close();
     }
 }

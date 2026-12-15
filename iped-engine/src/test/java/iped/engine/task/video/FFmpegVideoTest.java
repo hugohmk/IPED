@@ -141,13 +141,12 @@ public class FFmpegVideoTest {
 
     private static FFmpegVideo.ExtractResult extract(FFmpegVideo video, int numThumbs, int width, int height,
             int timeout, int threads, List<BufferedImage> frames) throws IOException {
-        return video.extract(numThumbs, width, height, timeout, threads, (w, h, data, linesize) -> {
+        return video.extract(numThumbs, width, height, timeout, threads, (w, h, rows) -> {
             BufferedImage image = new BufferedImage(w, h, BufferedImage.TYPE_3BYTE_BGR);
             byte[] pixels = ((DataBufferByte) image.getRaster().getDataBuffer()).getData();
             for (int y = 0; y < h; y++) {
-                data.position((long) y * linesize).get(pixels, y * w * 3, w * 3);
+                rows.getRow(y, pixels, y * w * 3, w * 3);
             }
-            data.position(0);
             frames.add(image);
         });
     }
@@ -386,6 +385,52 @@ public class FFmpegVideoTest {
             FFmpegVideo.ExtractResult result = extract(video, 4, 24, 32, -1, frames);
             assertTrue(result.timeout);
             assertTrue(frames.isEmpty());
+        }
+    }
+
+    /**
+     * An uncompressed AVI file, 32x24, 2 frames per second, 4 seconds, stored
+     * bottom-up as most are: its frames have a negative line size, which the
+     * filters keep when the thumbs have the size of the video. The top half has one
+     * color per second (red, lime, blue and white), the bottom half is black.
+     */
+    @Test
+    public void testExtractBottomUp() throws IOException {
+        File file = getResource("colors_bottomup.avi");
+        try (FFmpegVideo video = FFmpegVideo.open(file, 15000)) {
+            assertNotNull(video);
+            List<BufferedImage> frames = new ArrayList<>();
+            FFmpegVideo.ExtractResult result = extract(video, 4, 32, 24, 45000, frames);
+            assertNull(result.error);
+            checkHalves(frames);
+        }
+        FFmpegHelper helper = FFmpegHelper.acquire();
+        boolean reusable = false;
+        try {
+            assertNotNull(helper.open(file, 15000));
+            List<BufferedImage> frames = new ArrayList<>();
+            assertNull(helper.extract(4, 32, 24, 45000, frames::add).error);
+            checkHalves(frames);
+            reusable = true;
+        } finally {
+            FFmpegHelper.release(helper, reusable);
+        }
+    }
+
+    private static void checkHalves(List<BufferedImage> frames) {
+        assertEquals(COLORS.length, frames.size());
+        int[] black = { 0, 0, 0 };
+        for (int i = 0; i < frames.size(); i++) {
+            BufferedImage image = frames.get(i);
+            assertEquals(32, image.getWidth());
+            assertEquals(24, image.getHeight());
+            for (int y = 0; y < 24; y += 23) {
+                int rgb = image.getRGB(16, y);
+                int[] expected = y < 12 ? COLORS[i] : black;
+                for (int c = 0; c < 3; c++) {
+                    assertEquals("frame " + i + ", row " + y, expected[c], (rgb >> (16 - 8 * c)) & 0xff, 24);
+                }
+            }
         }
     }
 

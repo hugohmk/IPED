@@ -1,98 +1,97 @@
 package iped.engine.task.video;
 
-import static org.bytedeco.ffmpeg.global.avformat.AVSEEK_FORCE;
-import static org.bytedeco.ffmpeg.global.avformat.AVSEEK_SIZE;
-import static org.bytedeco.ffmpeg.global.avformat.av_find_input_format;
-import static org.bytedeco.ffmpeg.global.avformat.avformat_alloc_context;
-import static org.bytedeco.ffmpeg.global.avformat.avformat_close_input;
-import static org.bytedeco.ffmpeg.global.avformat.avformat_open_input;
-import static org.bytedeco.ffmpeg.global.avformat.avio_alloc_context;
-import static org.bytedeco.ffmpeg.global.avformat.avio_context_free;
-import static org.bytedeco.ffmpeg.global.avutil.AVERROR_EOF;
-import static org.bytedeco.ffmpeg.global.avutil.AV_LOG_ERROR;
-import static org.bytedeco.ffmpeg.global.avutil.AV_LOG_QUIET;
-import static org.bytedeco.ffmpeg.global.avutil.av_dict_free;
-import static org.bytedeco.ffmpeg.global.avutil.av_dict_set;
-import static org.bytedeco.ffmpeg.global.avutil.av_free;
-import static org.bytedeco.ffmpeg.global.avutil.av_log_set_level;
-import static org.bytedeco.ffmpeg.global.avutil.av_malloc;
+import static iped.engine.task.video.FFmpegApi.av_dict_free;
+import static iped.engine.task.video.FFmpegApi.av_dict_set;
+import static iped.engine.task.video.FFmpegApi.av_find_input_format;
+import static iped.engine.task.video.FFmpegApi.av_free;
+import static iped.engine.task.video.FFmpegApi.av_log_set_level;
+import static iped.engine.task.video.FFmpegApi.av_malloc;
+import static iped.engine.task.video.FFmpegApi.avformat_alloc_context;
+import static iped.engine.task.video.FFmpegApi.avformat_close_input;
+import static iped.engine.task.video.FFmpegApi.avformat_open_input;
+import static iped.engine.task.video.FFmpegApi.avio_alloc_context;
+import static iped.engine.task.video.FFmpegApi.avio_context_free;
+import static iped.engine.task.video.FFmpegHeaders.AVERROR_EIO;
+import static iped.engine.task.video.FFmpegHeaders.AVERROR_EOF;
+import static iped.engine.task.video.FFmpegHeaders.AVSEEK_FORCE;
+import static iped.engine.task.video.FFmpegHeaders.AVSEEK_SIZE;
+import static iped.engine.task.video.FFmpegHeaders.AV_LOG_ERROR;
+import static iped.engine.task.video.FFmpegHeaders.AV_LOG_QUIET;
+import static iped.engine.task.video.FFmpegHeaders.LIBAVCODEC_VERSION_MAJOR;
+import static iped.engine.task.video.FFmpegHeaders.LIBAVFILTER_VERSION_MAJOR;
+import static iped.engine.task.video.FFmpegHeaders.LIBAVFORMAT_VERSION_MAJOR;
+import static iped.engine.task.video.FFmpegHeaders.LIBAVUTIL_VERSION_MAJOR;
+import static iped.engine.task.video.FFmpegHeaders.LIBSWRESAMPLE_VERSION_MAJOR;
+import static iped.engine.task.video.FFmpegHeaders.LIBSWSCALE_VERSION_MAJOR;
+import static java.lang.foreign.ValueLayout.ADDRESS;
+import static java.lang.foreign.ValueLayout.JAVA_BYTE;
+import static java.lang.foreign.ValueLayout.JAVA_INT;
+import static java.lang.foreign.ValueLayout.JAVA_LONG;
 
 import java.io.File;
 import java.io.IOException;
+import java.lang.foreign.Arena;
+import java.lang.foreign.FunctionDescriptor;
+import java.lang.foreign.Linker;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.SymbolLookup;
+import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
+import java.net.URISyntaxException;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
-import java.util.List;
+import java.security.CodeSource;
 import java.util.Locale;
 import java.util.Map;
 
-import org.bytedeco.ffmpeg.avcodec.AVCodec;
-import org.bytedeco.ffmpeg.avcodec.AVCodecContext;
-import org.bytedeco.ffmpeg.avcodec.AVCodecDescriptor;
-import org.bytedeco.ffmpeg.avcodec.AVCodecParameters;
-import org.bytedeco.ffmpeg.avcodec.AVPacket;
-import org.bytedeco.ffmpeg.avcodec.AVPacketSideData;
-import org.bytedeco.ffmpeg.avfilter.AVBufferSrcParameters;
-import org.bytedeco.ffmpeg.avfilter.AVFilterContext;
-import org.bytedeco.ffmpeg.avfilter.AVFilterGraph;
-import org.bytedeco.ffmpeg.avfilter.AVFilterInOut;
-import org.bytedeco.ffmpeg.avformat.AVFormatContext;
-import org.bytedeco.ffmpeg.avformat.AVIOContext;
-import org.bytedeco.ffmpeg.avformat.AVIOInterruptCB;
-import org.bytedeco.ffmpeg.avformat.AVProgram;
-import org.bytedeco.ffmpeg.avformat.AVStream;
-import org.bytedeco.ffmpeg.avformat.AVStreamGroup;
-import org.bytedeco.ffmpeg.avformat.Read_packet_Pointer_BytePointer_int;
-import org.bytedeco.ffmpeg.avformat.Seek_Pointer_long_int;
-import org.bytedeco.ffmpeg.avformat.Write_packet_Pointer_BytePointer_int;
-import org.bytedeco.ffmpeg.avutil.AVDictionary;
-import org.bytedeco.ffmpeg.avutil.AVDictionaryEntry;
-import org.bytedeco.ffmpeg.avutil.AVFrame;
-import org.bytedeco.ffmpeg.avutil.AVFrameSideData;
-import org.bytedeco.ffmpeg.avutil.AVRational;
-import org.bytedeco.ffmpeg.global.avcodec;
-import org.bytedeco.ffmpeg.global.avfilter;
-import org.bytedeco.ffmpeg.global.avformat;
-import org.bytedeco.ffmpeg.global.avutil;
-import org.bytedeco.javacpp.BytePointer;
-import org.bytedeco.javacpp.IntPointer;
-import org.bytedeco.javacpp.Loader;
-import org.bytedeco.javacpp.Pointer;
-import org.bytedeco.javacpp.PointerPointer;
-import org.bytedeco.javacpp.PointerScope;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import iped.configuration.IConfigurationDirectory;
+import iped.engine.task.video.FFmpegApi.AVDictionary;
+import iped.engine.task.video.FFmpegApi.AVFormatContext;
+import iped.engine.task.video.FFmpegApi.AVIOContext;
 import iped.utils.ChildProcessArgs;
 
 /**
- * Loads the FFmpeg libraries, which are used in-process through JavaCPP, and
- * has what their users here share.
+ * Loads the FFmpeg libraries, which are called in-process through the Foreign
+ * Function and Memory API (see {@link FFmpegApi}), and has what their users
+ * here share.
+ * <p>
+ * They are loaded from the folder given by the {@link #PATH_PROPERTY} system
+ * property, else from the tools/ffmpeg folder of the application, else, if that
+ * has none for this platform, where the system finds them (Linux). A folder may
+ * have a subfolder per platform, as tools/ffmpeg has: windows-x86_64 and
+ * linux-x86_64.
  */
 final class FFmpegLibs {
 
     private static final Logger logger = LoggerFactory.getLogger(FFmpegLibs.class);
 
+    /**
+     * System property with the folder of the libraries.
+     */
+    static final String PATH_PROPERTY = "iped.ffmpeg.path";
+
+    private static final String TOOLS_FOLDER = "tools/ffmpeg";
+
     private static final boolean IS_WINDOWS = System.getProperty("os.name", "").toLowerCase(Locale.ROOT)
             .startsWith("windows");
 
-    // The classes used here, which are initialized when the libraries are
-    // loaded: the initialization of a class can't be done again after it fails,
-    // e.g. for lack of memory
-    private static final List<Class<?>> CLASSES = List.of(AVCodec.class, AVCodecContext.class, AVCodecDescriptor.class,
-            AVCodecParameters.class, AVPacket.class, AVPacketSideData.class, AVBufferSrcParameters.class,
-            AVFilterContext.class, AVFilterGraph.class, AVFilterInOut.class, AVFormatContext.class, AVIOContext.class,
-            AVIOInterruptCB.class, AVProgram.class, AVStream.class, AVStreamGroup.class, AVDictionary.class,
-            AVDictionaryEntry.class, AVFrame.class, AVFrameSideData.class, AVRational.class, BytePointer.class,
-            IntPointer.class, PointerPointer.class, PointerScope.class);
+    /**
+     * The libraries and their major versions, in the order they are loaded: each
+     * after those it needs, which the system then finds among the libraries loaded,
+     * without searching their folder.
+     */
+    private static final String[] NAMES = { "avutil", "swresample", "swscale", "avcodec", "avformat", "avfilter" };
+    private static final int[] MAJORS = { LIBAVUTIL_VERSION_MAJOR, LIBSWRESAMPLE_VERSION_MAJOR,
+            LIBSWSCALE_VERSION_MAJOR, LIBAVCODEC_VERSION_MAJOR, LIBAVFORMAT_VERSION_MAJOR, LIBAVFILTER_VERSION_MAJOR };
 
     /**
      * Size of the reads asked to a {@link Reader}: each may cost a round trip to
      * the process that has the video.
      */
     private static final int READ_SIZE = 1 << 18;
-
-    // AVERROR(EIO)
-    private static final int AVERROR_EIO = -5;
 
     /**
      * A video read through calls instead of from a file, e.g. from the process that
@@ -126,13 +125,19 @@ final class FFmpegLibs {
 
     /**
      * The input each thread reads through a {@link Reader}, for the read and seek
-     * callbacks, which get no argument for it: JavaCPP would create an object at
-     * each call.
+     * callbacks: a thread has at most one input open.
      */
     private static final ThreadLocal<ReaderInput> readers = new ThreadLocal<>();
 
-    private static ReadCallback readCallback;
-    private static SeekCallback seekCallback;
+    // Function pointers to the callbacks, which are never released
+    private static MemorySegment readCallback;
+    private static MemorySegment seekCallback;
+
+    /**
+     * The libraries call it in the thread that called them, to know if a blocking
+     * operation must be aborted.
+     */
+    private static MemorySegment interruptCallback;
 
     private static volatile boolean verbose;
 
@@ -146,13 +151,6 @@ final class FFmpegLibs {
      */
     private static final ThreadLocal<long[]> deadlines = ThreadLocal.withInitial(() -> new long[] { NO_DEADLINE });
 
-    /**
-     * The libraries call it in the thread that called them, to know if a blocking
-     * operation must be aborted. A single instance serves all the threads, because
-     * JavaCPP supports only 10 instances of a callback class at the same time.
-     */
-    private static InterruptCallback interruptCallback;
-
     private FFmpegLibs() {
     }
 
@@ -163,8 +161,7 @@ final class FFmpegLibs {
     /**
      * Loads the libraries on the first call.
      *
-     * @return false if they could not be loaded, e.g. on a platform with no bundled
-     *         binaries.
+     * @return false if they could not be loaded, e.g. on a platform without them.
      */
     static boolean isAvailable() {
         return Holder.available;
@@ -172,30 +169,20 @@ final class FFmpegLibs {
 
     private static boolean load() {
         try {
-            // By default, each time JavaCPP allocates native memory it checks the
-            // physical memory used by the whole process and, above 4 times the
-            // maximum heap size, calls System.gc() several times and then throws
-            // an OutOfMemoryError. That is meant for memory released by the
-            // garbage collector, while here it is released explicitly, and the
-            // memory of the process includes the mapped index files.
-            if (System.getProperty("org.bytedeco.javacpp.maxPhysicalBytes") == null
-                    && System.getProperty("org.bytedeco.javacpp.maxphysicalbytes") == null) {
-                System.setProperty("org.bytedeco.javacpp.maxPhysicalBytes", "0");
+            File folder = getLibraryFolder();
+            SymbolLookup lookup = null;
+            for (int i = 0; i < NAMES.length; i++) {
+                String name = libraryName(i);
+                SymbolLookup library = folder != null
+                        ? SymbolLookup.libraryLookup(new File(folder, name).toPath(), Arena.global())
+                        : SymbolLookup.libraryLookup(name, Arena.global());
+                lookup = lookup == null ? library : lookup.or(library);
             }
-            Loader.load(avutil.class);
-            Loader.load(avcodec.class);
-            Loader.load(avformat.class);
-            Loader.load(avfilter.class);
-            for (Class<?> c : CLASSES) {
-                Class.forName(c.getName(), true, c.getClassLoader());
-            }
-            interruptCallback = new InterruptCallback();
-            // So that they are never released, even if created in a PointerScope
-            interruptCallback.retainReference();
-            readCallback = new ReadCallback();
-            readCallback.retainReference();
-            seekCallback = new SeekCallback();
-            seekCallback.retainReference();
+            FFmpegApi.init(lookup);
+
+            interruptCallback = upcall("interrupt", FunctionDescriptor.of(JAVA_INT, ADDRESS));
+            readCallback = upcall("read", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, JAVA_INT));
+            seekCallback = upcall("seek", FunctionDescriptor.of(JAVA_LONG, ADDRESS, JAVA_LONG, JAVA_INT));
             loaded = true;
             setLogLevel();
             return true;
@@ -204,6 +191,75 @@ final class FFmpegLibs {
             logger.warn("FFmpeg libraries could not be loaded, they will not be used for videos", e);
             return false;
         }
+    }
+
+    /**
+     * @return a function pointer to a static method of this class, which is never
+     *         released.
+     */
+    private static MemorySegment upcall(String method, FunctionDescriptor descriptor)
+            throws ReflectiveOperationException {
+        MethodHandle target = MethodHandles.lookup().findStatic(FFmpegLibs.class, method, descriptor.toMethodType());
+        return Linker.nativeLinker().upcallStub(target, descriptor, Arena.global());
+    }
+
+    /**
+     * @return the folder the libraries are loaded from, null if they are loaded
+     *         from where the system finds them.
+     */
+    static File getLibraryFolder() {
+        File folder = getFolder();
+        if (folder == null || !folder.isDirectory()) {
+            return null;
+        }
+        String arch = System.getProperty("os.arch", "").toLowerCase(Locale.ROOT);
+        arch = arch.equals("amd64") ? "x86_64" : arch.equals("aarch64") ? "arm64" : arch;
+        File platform = new File(folder, (IS_WINDOWS ? "windows-" : "linux-") + arch);
+        if (platform.isDirectory()) {
+            return platform;
+        }
+        // Else the libraries in the folder itself, if they are there
+        return new File(folder, libraryName(0)).isFile() ? folder : null;
+    }
+
+    /**
+     * @return the file name of a library of {@link #NAMES}.
+     */
+    private static String libraryName(int i) {
+        return IS_WINDOWS ? NAMES[i] + "-" + MAJORS[i] + ".dll" : "lib" + NAMES[i] + ".so." + MAJORS[i];
+    }
+
+    /**
+     * @return the folder given for the libraries, which may have a subfolder per
+     *         platform, to be given to other processes in {@link #PATH_PROPERTY}.
+     *         Null if none is given and the application has none.
+     */
+    static File getFolder() {
+        String path = System.getProperty(PATH_PROPERTY);
+        if (path != null) {
+            return new File(path);
+        }
+        String appRoot = System.getProperty(IConfigurationDirectory.IPED_APP_ROOT);
+        if (appRoot != null) {
+            return new File(appRoot, TOOLS_FOLDER);
+        }
+        // Run from the jars in the lib folder of the application
+        try {
+            CodeSource source = FFmpegLibs.class.getProtectionDomain().getCodeSource();
+            if (source != null) {
+                File jar = new File(source.getLocation().toURI());
+                File lib = jar.getParentFile();
+                if (jar.isFile() && lib != null && lib.getParentFile() != null) {
+                    File folder = new File(lib.getParentFile(), TOOLS_FOLDER);
+                    if (folder.isDirectory()) {
+                        return folder;
+                    }
+                }
+            }
+        } catch (URISyntaxException | SecurityException e) {
+            // Not found there
+        }
+        return null;
     }
 
     /**
@@ -299,13 +355,13 @@ final class FFmpegLibs {
             return null;
         }
         // Allocated by FFmpeg, which may replace it
-        Pointer buffer = av_malloc(READ_SIZE);
-        if (buffer == null || buffer.isNull()) {
+        MemorySegment buffer = av_malloc(READ_SIZE);
+        if (buffer == null) {
             return null;
         }
-        AVIOContext context = avio_alloc_context(new BytePointer(buffer), READ_SIZE, 0, null, readCallback,
-                (Write_packet_Pointer_BytePointer_int) null, seekCallback);
-        if (context == null || context.isNull()) {
+        AVIOContext context = avio_alloc_context(buffer, READ_SIZE, 0, MemorySegment.NULL, readCallback,
+                MemorySegment.NULL, seekCallback);
+        if (context == null) {
             av_free(buffer);
             return null;
         }
@@ -325,31 +381,28 @@ final class FFmpegLibs {
         if (input == null) {
             return null;
         }
-        // The callback gets no argument: JavaCPP would create an object for it
-        // at each call
+        // The callback finds the deadline of the thread
         deadlines.get()[0] = deadline;
-        input.interrupt_callback().callback(interruptCallback).opaque(null);
+        input.interrupt_callback(interruptCallback, MemorySegment.NULL);
         if (context != null) {
             // FFmpeg does not free it: see freeReader()
             input.pb(context);
         }
 
-        AVDictionary dictionary = new AVDictionary(null);
+        AVDictionary dictionary = new AVDictionary();
         for (Map.Entry<String, String> option : options.entrySet()) {
             av_dict_set(dictionary, option.getKey(), option.getValue(), 0);
         }
         // On Windows the libraries take file names in UTF-8, elsewhere they pass
         // them to the system as they are
         Charset charset = IS_WINDOWS ? StandardCharsets.UTF_8 : ChildProcessArgs.commandLineCharset();
-        BytePointer urlBytes = new BytePointer(url, charset);
         try {
             // When it fails, it frees the input
-            int ret = avformat_open_input(input, urlBytes, format == null ? null : av_find_input_format(format),
+            int ret = avformat_open_input(input, url, charset, format == null ? null : av_find_input_format(format),
                     dictionary);
             return ret < 0 ? null : input;
 
         } finally {
-            urlBytes.close();
             av_dict_free(dictionary);
         }
     }
@@ -360,8 +413,8 @@ final class FFmpegLibs {
      */
     static void closeInput(AVFormatContext input) {
         ReaderInput readerInput = readers.get();
-        boolean read = readerInput != null && input.pb() != null
-                && input.pb().address() == readerInput.context.address();
+        AVIOContext pb = input.pb();
+        boolean read = readerInput != null && pb != null && pb.address() == readerInput.context.address();
         avformat_close_input(input);
         if (read) {
             freeReader();
@@ -379,84 +432,75 @@ final class FFmpegLibs {
     }
 
     /**
-     * Must not throw or allocate memory: an exception can't go through the native
-     * code that calls it and aborts the JVM.
+     * The interrupt callback. Must not throw: an exception can't go through the
+     * native code that calls it, and would end the JVM.
      */
-    private static class InterruptCallback extends AVIOInterruptCB.Callback_Pointer {
-        @Override
-        public int call(Pointer opaque) {
-            try {
-                long deadline = deadlines.get()[0];
-                return deadline != NO_DEADLINE && mustStop(deadline) ? 1 : 0;
-            } catch (Throwable e) {
-                return 1;
-            }
+    private static int interrupt(MemorySegment opaque) {
+        try {
+            long deadline = deadlines.get()[0];
+            return deadline != NO_DEADLINE && mustStop(deadline) ? 1 : 0;
+        } catch (Throwable e) {
+            return 1;
         }
     }
 
     /**
      * Reads the input of the thread through its {@link Reader}. Must not throw.
      */
-    private static class ReadCallback extends Read_packet_Pointer_BytePointer_int {
-        @Override
-        public int call(Pointer opaque, BytePointer buf, int size) {
-            try {
-                ReaderInput input = readers.get();
-                if (input == null) {
-                    return AVERROR_EIO;
-                }
-                int n = input.reader.read(input.position, input.buffer, Math.min(size, input.buffer.length));
-                if (n <= 0) {
-                    return AVERROR_EOF;
-                }
-                buf.put(input.buffer, 0, n);
-                input.position += n;
-                return n;
-
-            } catch (Throwable e) {
+    private static int read(MemorySegment opaque, MemorySegment buf, int size) {
+        try {
+            ReaderInput input = readers.get();
+            if (input == null) {
                 return AVERROR_EIO;
             }
+            int n = input.reader.read(input.position, input.buffer, Math.min(size, input.buffer.length));
+            if (n <= 0) {
+                return AVERROR_EOF;
+            }
+            MemorySegment.copy(input.buffer, 0, buf.reinterpret(n), JAVA_BYTE, 0, n);
+            input.position += n;
+            return n;
+
+        } catch (Throwable e) {
+            return AVERROR_EIO;
         }
     }
 
     /**
      * Moves in the input of the thread, or gives its size. Must not throw.
      */
-    private static class SeekCallback extends Seek_Pointer_long_int {
-        @Override
-        public long call(Pointer opaque, long offset, int whence) {
-            try {
-                ReaderInput input = readers.get();
-                if (input == null) {
-                    return -1;
-                }
-                long size = input.reader.size();
-                if ((whence & AVSEEK_SIZE) != 0) {
-                    return size;
-                }
-                long position;
-                switch (whence & ~AVSEEK_FORCE) {
-                    case 0: // SEEK_SET
-                        position = offset;
-                        break;
-                    case 1: // SEEK_CUR
-                        position = input.position + offset;
-                        break;
-                    case 2: // SEEK_END
-                        position = size + offset;
-                        break;
-                    default:
-                        return -1;
-                }
-                if (position < 0) {
-                    return -1;
-                }
-                input.position = position;
-                return position;
-
-            } catch (Throwable e) {
+    private static long seek(MemorySegment opaque, long offset, int whence) {
+        try {
+            ReaderInput input = readers.get();
+            if (input == null) {
                 return -1;
             }
+            long size = input.reader.size();
+            if ((whence & AVSEEK_SIZE) != 0) {
+                return size;
+            }
+            long position;
+            switch (whence & ~AVSEEK_FORCE) {
+                case 0: // SEEK_SET
+                    position = offset;
+                    break;
+                case 1: // SEEK_CUR
+                    position = input.position + offset;
+                    break;
+                case 2: // SEEK_END
+                    position = size + offset;
+                    break;
+                default:
+                    return -1;
+            }
+            if (position < 0) {
+                return -1;
+            }
+            input.position = position;
+            return position;
+
+        } catch (Throwable e) {
+            return -1;
         }
     }
 }
