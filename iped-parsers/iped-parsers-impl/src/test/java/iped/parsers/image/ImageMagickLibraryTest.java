@@ -29,10 +29,10 @@ import iped.parsers.util.TestTools;
 import iped.utils.ExternalImageConverter;
 
 /**
- * Converts images with the ImageMagick library in-process and compares them
- * with the magick processes it replaces. On Windows it uses the build unpacked
- * in target/tools, elsewhere the installed ImageMagick, skipped if it is not
- * 7.1 or later.
+ * Converts images with the ImageMagick library, in helper processes and in this
+ * process, and compares them with the magick processes it replaces. On Windows
+ * it uses the build unpacked in target/tools, elsewhere the installed
+ * ImageMagick, skipped if it is not 7.1 or later.
  */
 public class ImageMagickLibraryTest {
 
@@ -40,14 +40,16 @@ public class ImageMagickLibraryTest {
             "test_lenaTiff.tiff", "test_lenaBmp.bmp", "test_lenaPng.png", "test_lenaJpeg.jpg", "test_OCR.tiff" };
 
     private static final String[] PROPS = { ExternalImageConverter.enabledProp,
-            ExternalImageConverter.winToolPathPrefixProp, ExternalImageConverter.useLibraryProp,
+            ExternalImageConverter.winToolPathPrefixProp, ExternalImageConverter.modeProp,
             ExternalImageConverter.minTimeoutProp, ExternalImageConverter.timeoutPerMBProp };
 
     private static final Map<String, String> savedProps = new HashMap<>();
 
-    private static ExternalImageConverter library;
+    private static ExternalImageConverter inProcess;
+    private static ExternalImageConverter helpers;
     private static ExternalImageConverter process;
     private static ExternalImageConverter noTime;
+    private static ExternalImageConverter noTimeHelpers;
 
     @BeforeClass
     public static void setUp() {
@@ -59,20 +61,24 @@ public class ImageMagickLibraryTest {
             TestTools.dir("imagemagick");
             System.setProperty(ExternalImageConverter.winToolPathPrefixProp, TestTools.ROOT);
         }
-        System.setProperty(ExternalImageConverter.useLibraryProp, "true");
-        library = new ExternalImageConverter();
+        System.setProperty(ExternalImageConverter.modeProp, ExternalImageConverter.MODE_IN_PROCESS);
+        inProcess = new ExternalImageConverter();
         System.setProperty(ExternalImageConverter.minTimeoutProp, "0");
         System.setProperty(ExternalImageConverter.timeoutPerMBProp, "0");
         noTime = new ExternalImageConverter();
+        System.setProperty(ExternalImageConverter.modeProp, ExternalImageConverter.MODE_HELPERS);
+        noTimeHelpers = new ExternalImageConverter();
         System.setProperty(ExternalImageConverter.minTimeoutProp, "20");
         System.setProperty(ExternalImageConverter.timeoutPerMBProp, "2");
-        System.setProperty(ExternalImageConverter.useLibraryProp, "false");
+        helpers = new ExternalImageConverter();
+        System.setProperty(ExternalImageConverter.modeProp, ExternalImageConverter.MODE_PROCESSES);
         process = new ExternalImageConverter();
     }
 
     @AfterClass
     public static void tearDown() throws IOException {
-        for (ExternalImageConverter converter : new ExternalImageConverter[] { library, process, noTime }) {
+        for (ExternalImageConverter converter : new ExternalImageConverter[] { inProcess, helpers, process, noTime,
+                noTimeHelpers }) {
             if (converter != null) {
                 converter.close();
             }
@@ -125,37 +131,43 @@ public class ImageMagickLibraryTest {
         return max;
     }
 
-    private static void assumeLibrary() {
-        assumeTrue("ImageMagick library not loaded", library.isUsingLibrary());
+    /**
+     * The converters using the ImageMagick library: in this process and in helpers.
+     */
+    private static ExternalImageConverter[] libraries() {
+        assumeTrue("ImageMagick library not loaded", inProcess.isUsingLibrary());
+        assumeTrue("ImageMagick helpers not started", helpers.isUsingLibrary());
+        return new ExternalImageConverter[] { inProcess, helpers };
     }
 
     @Test
     public void testSameImagesAsProcess() throws Exception {
-        assumeLibrary();
         // the Windows build (Q8) is the same for both, Q16 builds of other systems
         // may differ in rounding (16 bit PNG output)
         int tolerance = SystemUtils.IS_OS_WINDOWS ? 0 : 1;
         int compared = 0;
-        for (String name : FILES) {
-            for (boolean highRes : new boolean[] { false, true }) {
-                byte[] data = read(name);
-                int maxDim = highRes ? 1000 : 256;
-                BufferedImage fromLibrary = library.getImage(new ByteArrayInputStream(data), maxDim, highRes,
-                        (long) data.length);
-                BufferedImage fromProcess = process.getImage(new ByteArrayInputStream(data), maxDim, highRes,
-                        (long) data.length);
-                assertNotNull(name, fromLibrary);
-                if (fromProcess == null) {
-                    if (SystemUtils.IS_OS_WINDOWS) {
-                        fail("magick process failed: " + name);
+        for (ExternalImageConverter library : libraries()) {
+            for (String name : FILES) {
+                for (boolean highRes : new boolean[] { false, true }) {
+                    byte[] data = read(name);
+                    int maxDim = highRes ? 1000 : 256;
+                    BufferedImage fromLibrary = library.getImage(new ByteArrayInputStream(data), maxDim, highRes,
+                            (long) data.length);
+                    BufferedImage fromProcess = process.getImage(new ByteArrayInputStream(data), maxDim, highRes,
+                            (long) data.length);
+                    assertNotNull(name, fromLibrary);
+                    if (fromProcess == null) {
+                        if (SystemUtils.IS_OS_WINDOWS) {
+                            fail("magick process failed: " + name);
+                        }
+                        continue;
                     }
-                    continue;
+                    assertEquals(name, fromProcess.getWidth(), fromLibrary.getWidth());
+                    assertEquals(name, fromProcess.getHeight(), fromLibrary.getHeight());
+                    assertEquals(name, isLinearGray(fromProcess), isLinearGray(fromLibrary));
+                    assertTrue(name, maxDifference(fromProcess, fromLibrary) <= tolerance);
+                    compared++;
                 }
-                assertEquals(name, fromProcess.getWidth(), fromLibrary.getWidth());
-                assertEquals(name, fromProcess.getHeight(), fromLibrary.getHeight());
-                assertEquals(name, isLinearGray(fromProcess), isLinearGray(fromLibrary));
-                assertTrue(name, maxDifference(fromProcess, fromLibrary) <= tolerance);
-                compared++;
             }
         }
         assumeTrue("magick processes did not work", compared > 0);
@@ -163,74 +175,81 @@ public class ImageMagickLibraryTest {
 
     @Test
     public void testFileInput() throws Exception {
-        assumeLibrary();
-        File file = File.createTempFile("magick-test", ".psd");
-        try {
-            Files.write(file.toPath(), read("test_OCR.psd"));
-            BufferedImage fromLibrary = library.getImage(file, 1000, true, file.length());
-            assertNotNull(fromLibrary);
-            assertEquals(1000, fromLibrary.getWidth());
-            BufferedImage fromProcess = process.getImage(file, 1000, true, file.length());
-            if (fromProcess != null) {
-                assertTrue(maxDifference(fromProcess, fromLibrary) <= (SystemUtils.IS_OS_WINDOWS ? 0 : 1));
+        for (ExternalImageConverter library : libraries()) {
+            File file = File.createTempFile("magick-test", ".psd");
+            try {
+                Files.write(file.toPath(), read("test_OCR.psd"));
+                BufferedImage fromLibrary = library.getImage(file, 1000, true, file.length());
+                assertNotNull(fromLibrary);
+                assertEquals(1000, fromLibrary.getWidth());
+                BufferedImage fromProcess = process.getImage(file, 1000, true, file.length());
+                if (fromProcess != null) {
+                    assertTrue(maxDifference(fromProcess, fromLibrary) <= (SystemUtils.IS_OS_WINDOWS ? 0 : 1));
+                }
+            } finally {
+                file.delete();
             }
-        } finally {
-            file.delete();
         }
     }
 
     @Test
     public void testDimension() throws Exception {
-        assumeLibrary();
-        for (String name : FILES) {
-            byte[] data = read(name);
-            Dimension fromLibrary = library.getDimension(new ByteArrayInputStream(data));
-            assertNotNull(name, fromLibrary);
-            Dimension fromProcess = process.getDimension(new ByteArrayInputStream(data));
-            if (fromProcess != null) {
-                assertEquals(name, fromProcess, fromLibrary);
+        for (ExternalImageConverter library : libraries()) {
+            for (String name : FILES) {
+                byte[] data = read(name);
+                Dimension fromLibrary = library.getDimension(new ByteArrayInputStream(data));
+                assertNotNull(name, fromLibrary);
+                Dimension fromProcess = process.getDimension(new ByteArrayInputStream(data));
+                if (fromProcess != null) {
+                    assertEquals(name, fromProcess, fromLibrary);
+                }
             }
+            assertEquals(new Dimension(5333, 3000),
+                    library.getDimension(new ByteArrayInputStream(read("test_OCR.psd"))));
         }
-        assertEquals(new Dimension(5333, 3000), library.getDimension(new ByteArrayInputStream(read("test_OCR.psd"))));
     }
 
     @Test
     public void testNotAnImage() throws Exception {
-        assumeLibrary();
-        byte[] text = "not an image".getBytes();
-        assertNull(library.getImage(new ByteArrayInputStream(text), 256, false, (long) text.length));
-        assertNull(library.getImage(new ByteArrayInputStream(new byte[0]), 256, false, 0L));
-        assertNull(library.getDimension(new ByteArrayInputStream(text)));
+        for (ExternalImageConverter library : libraries()) {
+            byte[] text = "not an image".getBytes();
+            assertNull(library.getImage(new ByteArrayInputStream(text), 256, false, (long) text.length));
+            assertNull(library.getImage(new ByteArrayInputStream(new byte[0]), 256, false, 0L));
+            assertNull(library.getDimension(new ByteArrayInputStream(text)));
+        }
     }
 
     @Test
     public void testTimeout() throws Exception {
-        assumeLibrary();
+        libraries();
         byte[] data = read("test_OCR.psd");
-        try {
-            noTime.getImage(new ByteArrayInputStream(data), 256, false, (long) data.length, true);
-            fail("no timeout");
-        } catch (TimeoutException e) {
-            // expected
+        for (ExternalImageConverter converter : new ExternalImageConverter[] { noTime, noTimeHelpers }) {
+            try {
+                converter.getImage(new ByteArrayInputStream(data), 256, false, (long) data.length, true);
+                fail("no timeout");
+            } catch (TimeoutException e) {
+                // expected
+            }
+            assertNull(converter.getImage(new ByteArrayInputStream(data), 256, false, (long) data.length));
         }
-        assertNull(noTime.getImage(new ByteArrayInputStream(data), 256, false, (long) data.length));
     }
 
     @Test
     public void testInterrupt() throws Exception {
-        assumeLibrary();
         byte[] data = read("test_lenaPng.png");
-        Thread.currentThread().interrupt();
-        try {
-            library.getImage(new ByteArrayInputStream(data), 256, false, (long) data.length, true);
-            fail("not interrupted");
-        } catch (TimeoutException e) {
-            // like an InterruptedException of the process path, which cleared it
-            assertFalse(Thread.currentThread().isInterrupted());
-        } finally {
-            Thread.interrupted();
+        for (ExternalImageConverter library : libraries()) {
+            Thread.currentThread().interrupt();
+            try {
+                library.getImage(new ByteArrayInputStream(data), 256, false, (long) data.length, true);
+                fail("not interrupted");
+            } catch (TimeoutException e) {
+                // like an InterruptedException of the process path, which cleared it
+                assertFalse(Thread.currentThread().isInterrupted());
+            } finally {
+                Thread.interrupted();
+            }
+            // the next conversion works
+            assertNotNull(library.getImage(new ByteArrayInputStream(data), 256, false, (long) data.length));
         }
-        // the next conversion works
-        assertNotNull(library.getImage(new ByteArrayInputStream(data), 256, false, (long) data.length));
     }
 }

@@ -68,6 +68,33 @@ public final class ImageMagickConverter {
     }
 
     /**
+     * Pixels of a converted image, in ABGR order if it has alpha, else in BGR
+     * order, see {@link #toBufferedImage()}.
+     */
+    public static final class Pixels {
+
+        public final int width;
+        public final int height;
+        public final boolean alpha;
+        public final byte[] data;
+
+        public Pixels(int width, int height, boolean alpha, byte[] data) {
+            if (width <= 0 || height <= 0 || data.length != (long) width * height * (alpha ? 4 : 3)) {
+                throw new IllegalArgumentException("Invalid pixels: " + width + "x" + height + ", " + data.length);
+            }
+            this.width = width;
+            this.height = height;
+            this.alpha = alpha;
+            this.data = data;
+        }
+
+        /** @see ImageMagickConverter#toBufferedImage(byte[], int, int, boolean) */
+        public BufferedImage toBufferedImage() {
+            return ImageMagickConverter.toBufferedImage(data, width, height, alpha);
+        }
+    }
+
+    /**
      * Reads the first frame of an image and reduces it to fit in maxDimension x
      * maxDimension pixels, if it is larger.
      *
@@ -81,22 +108,59 @@ public final class ImageMagickConverter {
      */
     public BufferedImage getImage(InputStream in, Long size, int maxDimension, int density, long timeoutMillis)
             throws IOException, TimeoutException {
-        try (Input input = readInput(in, size)) {
-            if (input.isEmpty()) {
-                return null;
-            }
-            return convert(input, maxDimension, density, timeoutMillis);
-        }
+        Pixels pixels = getPixels(in, size, maxDimension, density, timeoutMillis);
+        return pixels != null ? pixels.toBufferedImage() : null;
     }
 
     /** Same as {@link #getImage(InputStream, Long, int, int, long)}, for a file. */
     public BufferedImage getImage(File file, int maxDimension, int density, long timeoutMillis)
             throws TimeoutException {
-        try (Input input = new Input(file, false)) {
+        Pixels pixels = getPixels(file, maxDimension, density, timeoutMillis);
+        return pixels != null ? pixels.toBufferedImage() : null;
+    }
+
+    /** Same as {@link #getImage(InputStream, Long, int, int, long)}, as pixels. */
+    public Pixels getPixels(InputStream in, Long size, int maxDimension, int density, long timeoutMillis)
+            throws IOException, TimeoutException {
+        return convert(in, size, null, maxDimension, density, timeoutMillis, TO_PIXELS);
+    }
+
+    /** Same as {@link #getImage(File, int, int, long)}, as pixels. */
+    public Pixels getPixels(File file, int maxDimension, int density, long timeoutMillis) throws TimeoutException {
+        try {
+            return convert(null, null, file, maxDimension, density, timeoutMillis, TO_PIXELS);
+        } catch (IOException e) {
+            // TO_PIXELS does not throw it
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /** Receives the pixels of a conversion while they are in native memory. */
+    interface PixelsConsumer<T> {
+        /**
+         * @param pixels
+         *            in ABGR order if alpha is true, else in BGR order
+         */
+        T accept(int width, int height, boolean alpha, MemorySegment pixels) throws IOException;
+    }
+
+    private static final PixelsConsumer<Pixels> TO_PIXELS = (width, height, alpha, pixels) -> new Pixels(width, height,
+            alpha, pixels.toArray(JAVA_BYTE));
+
+    /**
+     * Converts an image, the stream or else the file, and gives its pixels to the
+     * consumer, see {@link #getImage(InputStream, Long, int, int, long)}.
+     *
+     * @return what the consumer returned, or null if ImageMagick could not read the
+     *         image
+     */
+    <T> T convert(InputStream in, Long size, File file, int maxDimension, int density, long timeoutMillis,
+            PixelsConsumer<T> consumer) throws IOException, TimeoutException {
+        try (Input input = file != null ? new Input(file, false) : readInput(in, size)) {
             if (input.isEmpty()) {
                 return null;
             }
-            return convert(input, maxDimension, density, timeoutMillis);
+            return convert(input, maxDimension, density, timeoutMillis, consumer);
         }
     }
 
@@ -130,8 +194,8 @@ public final class ImageMagickConverter {
         }
     }
 
-    private BufferedImage convert(Input input, int maxDimension, int density, long timeoutMillis)
-            throws TimeoutException {
+    private <T> T convert(Input input, int maxDimension, int density, long timeoutMillis, PixelsConsumer<T> consumer)
+            throws IOException, TimeoutException {
         try (Call call = library.startCall(timeoutMillis)) {
             MemorySegment wand = library.newWand();
             try {
@@ -189,7 +253,7 @@ public final class ImageMagickConverter {
                         logFailure(wand, "export");
                         return null;
                     }
-                    return toBufferedImage(pixels.toArray(JAVA_BYTE), (int) width, (int) height, alpha);
+                    return consumer.accept((int) width, (int) height, alpha, pixels);
                 }
             } finally {
                 library.destroyWand(wand);

@@ -25,14 +25,18 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import iped.utils.imagemagick.ImageMagickConverter;
+import iped.utils.imagemagick.ImageMagickConverter.Pixels;
+import iped.utils.imagemagick.ImageMagickHelper;
+import iped.utils.imagemagick.ImageMagickHelper.HelperUnavailableException;
 import iped.utils.imagemagick.ImageMagickLibrary;
 
 /**
- * Converts images Java can't read with ImageMagick (or GraphicsMagick). By
- * default ImageMagick is called in-process through its library (see
- * {@link ImageMagickLibrary}); if it can't be loaded, or {@link #useLibraryProp}
- * is false, or GraphicsMagick is used, one magick process is started for each
- * image.
+ * Converts images Java can't read with ImageMagick (or GraphicsMagick). How
+ * ImageMagick is called is set by {@link #modeProp}: by default its library is
+ * called in reused helper processes ({@link ImageMagickHelper}), or in this
+ * process ({@link ImageMagickLibrary}), or one magick process is started for
+ * each image, which is also used with GraphicsMagick and when the library can't
+ * be used.
  */
 public class ExternalImageConverter implements Closeable {
     private static Logger logger = LoggerFactory.getLogger(ExternalImageConverter.class);
@@ -50,10 +54,20 @@ public class ExternalImageConverter implements Closeable {
     public static final String tmpDirProp = prefix + "tmpDir"; //$NON-NLS-1$
 
     /**
-     * Whether ImageMagick is called through its library instead of processes,
-     * true by default.
+     * How ImageMagick is called: {@link #MODE_HELPERS} (the default),
+     * {@link #MODE_IN_PROCESS} or {@link #MODE_PROCESSES}.
      */
-    public static final String useLibraryProp = prefix + "useLibrary";
+    public static final String modeProp = prefix + "mode";
+
+    /** Most helper processes at once, see {@link ImageMagickHelper}. */
+    public static final String maxHelpersProp = prefix + "maxHelpers";
+
+    /** The library, in reused helper processes. */
+    public static final String MODE_HELPERS = "helpers";
+    /** The library, in this process. */
+    public static final String MODE_IN_PROCESS = "inprocess";
+    /** A magick process per image. */
+    public static final String MODE_PROCESSES = "processes";
 
     private static final String SAMPLE_GEOMETRY = "SAMPLE_GEOMETRY"; //$NON-NLS-1$
     private static final String RESIZE_GEOMETRY = "RESIZE_GEOMETRY"; //$NON-NLS-1$
@@ -87,7 +101,7 @@ public class ExternalImageConverter implements Closeable {
     private final int timeoutPerMB;
     private final File tmpDir;
 
-    private final boolean useLibrary;
+    private final String mode;
 
     /**
      * Converter calling the ImageMagick library, or null to start processes; see
@@ -139,7 +153,17 @@ public class ExternalImageConverter implements Closeable {
                 : winToolPathPrefix + File.separatorChar + "tools" //$NON-NLS-1$
                         + File.separatorChar + (useGM ? "graphicsmagick" : "imagemagick"); //$NON-NLS-1$ //$NON-NLS-2$
 
-        useLibrary = Boolean.valueOf(System.getProperty(useLibraryProp, "true").trim());
+        mode = System.getProperty(modeProp, MODE_HELPERS).trim().toLowerCase();
+        if (enabled && !useGM && MODE_HELPERS.equals(mode)) {
+            int maxHelpers = Integer.parseInt(System.getProperty(maxHelpersProp, "0").trim());
+            ImageMagickHelper.configure(toolPath.isEmpty() ? null : new File(toolPath), getAreaLimit(), tmpDir,
+                    maxHelpers);
+        }
+    }
+
+    /** Whether ImageMagick is called by helper processes, see {@link #modeProp}. */
+    private boolean useHelpers() {
+        return enabled && !useGM && MODE_HELPERS.equals(mode) && ImageMagickHelper.isAvailable();
     }
 
     /**
@@ -151,7 +175,7 @@ public class ExternalImageConverter implements Closeable {
         if (!libraryChecked) {
             synchronized (this) {
                 if (!libraryChecked) {
-                    if (enabled && useLibrary && !useGM) {
+                    if (enabled && !useGM && MODE_IN_PROCESS.equals(mode)) {
                         libraryConverter = createLibraryConverter();
                     }
                     libraryChecked = true;
@@ -163,22 +187,36 @@ public class ExternalImageConverter implements Closeable {
 
     private ImageMagickConverter createLibraryConverter() {
         File dir = toolPath.isEmpty() ? null : new File(toolPath);
-        long areaLimit = 0;
-        try {
-            // megapixels, like the "MP" suffix of MAGICK_AREA_LIMIT
-            areaLimit = Math.round(Double.parseDouble(magickAreaLimit.replace("MP", "")) * 1_000_000);
-        } catch (NumberFormatException e) {
-            logger.warn("Invalid ImageMagick area limit: {}", magickAreaLimit);
-        }
-        ImageMagickLibrary library = ImageMagickLibrary.get(dir, areaLimit, tmpDir);
+        ImageMagickLibrary library = ImageMagickLibrary.get(dir, getAreaLimit(), tmpDir);
         return library != null ? new ImageMagickConverter(library, tmpDir) : null;
     }
 
+    /** Pixels of an image kept in memory, megapixels like MAGICK_AREA_LIMIT. */
+    private long getAreaLimit() {
+        try {
+            return Math.round(Double.parseDouble(magickAreaLimit.replace("MP", "")) * 1_000_000);
+        } catch (NumberFormatException e) {
+            logger.warn("Invalid ImageMagick area limit: {}", magickAreaLimit);
+            return 0;
+        }
+    }
+
     /**
-     * Whether images are converted by the ImageMagick library, in-process. Loads
-     * the library if not done yet.
+     * Whether images are converted by the ImageMagick library, in helper processes
+     * or in this process. Starts a helper or loads the library if not done yet.
      */
     public boolean isUsingLibrary() {
+        if (useHelpers()) {
+            try {
+                ImageMagickHelper.checkAvailable();
+                return true;
+            } catch (TimeoutException e) {
+                clearInterrupt();
+                return false;
+            } catch (IOException e) {
+                return false;
+            }
+        }
         return getLibraryConverter() != null;
     }
 
@@ -326,6 +364,20 @@ public class ExternalImageConverter implements Closeable {
         if (!enabled)
             return null;
 
+        if (useHelpers()) {
+            try {
+                return ImageMagickHelper.ping(in, null, minTimeout * 1000L);
+            } catch (TimeoutException e) {
+                clearInterrupt();
+                return null;
+            } catch (HelperUnavailableException e) {
+                // nothing was read: a process reads it
+                logger.debug("No ImageMagick helper, a process is used", e);
+            } catch (IOException e) {
+                logger.debug("ImageMagick helper not used", e);
+                return null;
+            }
+        }
         ImageMagickConverter libraryConverter = getLibraryConverter();
         if (libraryConverter != null) {
             try {
@@ -378,11 +430,29 @@ public class ExternalImageConverter implements Closeable {
         if (!enabled)
             return null;
 
-        ImageMagickConverter libraryConverter = getLibraryConverter();
-        if (libraryConverter != null) {
-            return getImageWithLibrary(libraryConverter, objIn, maxDim, highRes, imageSize, throwTimeout);
+        if (useHelpers()) {
+            try {
+                return getImageWithLibrary(null, objIn, maxDim, highRes, imageSize, throwTimeout);
+            } catch (HelperUnavailableException e) {
+                // nothing was read: a process converts it
+                logger.debug("No ImageMagick helper, a process is used", e);
+            }
+        } else {
+            ImageMagickConverter libraryConverter = getLibraryConverter();
+            if (libraryConverter != null) {
+                try {
+                    return getImageWithLibrary(libraryConverter, objIn, maxDim, highRes, imageSize, throwTimeout);
+                } catch (HelperUnavailableException e) {
+                    // only thrown by helpers
+                    throw new IllegalStateException(e);
+                }
+            }
         }
+        return getImageWithProcess(objIn, maxDim, highRes, imageSize, throwTimeout);
+    }
 
+    private BufferedImage getImageWithProcess(Object objIn, int maxDim, boolean highRes, Long imageSize,
+            boolean throwTimeout) throws TimeoutException {
         adjustCommand(toolPath, useGM);
         ProcessBuilder pb = new ProcessBuilder();
         setProcessEnvironment(pb);
@@ -440,14 +510,25 @@ public class ExternalImageConverter implements Closeable {
     /**
      * Same as the process path: the same timeout, a TimeoutException or null when
      * it passes, and null if the image can't be read.
+     *
+     * @param libraryConverter
+     *            the converter of this process, or null to use a helper process
      */
     private BufferedImage getImageWithLibrary(ImageMagickConverter libraryConverter, Object objIn, int maxDim,
-            boolean highRes, Long imageSize, boolean throwTimeout) throws TimeoutException {
+            boolean highRes, Long imageSize, boolean throwTimeout)
+            throws TimeoutException, HelperUnavailableException {
         int timeout = getTotalTimeout(imageSize);
         if (highRes)
             timeout *= 2;
         int density = highRes ? highDensity : lowDensity;
         try {
+            if (libraryConverter == null) {
+                File file = objIn instanceof File ? (File) objIn : null;
+                InputStream in = file == null ? (InputStream) objIn : null;
+                Pixels pixels = ImageMagickHelper.convert(in, file, imageSize, maxDim, density, timeout * 1000L,
+                        numThreads);
+                return pixels != null ? pixels.toBufferedImage() : null;
+            }
             if (objIn instanceof File) {
                 return libraryConverter.getImage((File) objIn, maxDim, density, timeout * 1000L);
             }
@@ -459,6 +540,8 @@ public class ExternalImageConverter implements Closeable {
             }
             logger.warn("Timeout converting image with ImageMagick, elapsed {} s.", timeout);
             return null;
+        } catch (HelperUnavailableException e) {
+            throw e;
         } catch (IOException e) {
             // error reading the input, like when sending it to a process
             logger.debug("Error reading image to convert", e);

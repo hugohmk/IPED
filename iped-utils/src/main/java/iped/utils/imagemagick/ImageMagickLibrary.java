@@ -71,6 +71,7 @@ public final class ImageMagickLibrary {
     private static final Object initLock = new Object();
     private static ImageMagickLibrary instance;
     private static boolean loadTried;
+    private static String loadError;
 
     /** Conversions running, by the id given to the progress monitor. */
     private static final ConcurrentHashMap<Long, Call> calls = new ConcurrentHashMap<>();
@@ -138,6 +139,8 @@ public final class ImageMagickLibrary {
     private final MethodHandle magickExportImagePixels;
     private final MethodHandle magickGetException;
     private final MethodHandle magickRelinquishMemory;
+    private final MethodHandle magickSetResourceLimit;
+    private int threadLimit = 1;
 
     /**
      * Returns the library, loading and initializing it on the first call, or null
@@ -165,6 +168,7 @@ public final class ImageMagickLibrary {
                 try {
                     instance = new ImageMagickLibrary(windowsDir, areaLimit, tempDir);
                 } catch (Throwable e) {
+                    loadError = e.toString();
                     logger.warn("ImageMagick library not loaded, magick processes will be used instead: {}",
                             e.toString());
                     logger.debug("", e);
@@ -234,7 +238,7 @@ public final class ImageMagickLibrary {
         magickRelinquishMemory = function(lookup, "MagickRelinquishMemory", FunctionDescriptor.of(ADDRESS, ADDRESS));
         MethodHandle magickWandGenesis = function(lookup, "MagickWandGenesis", FunctionDescriptor.ofVoid());
         MethodHandle magickGetVersion = function(lookup, "MagickGetVersion", FunctionDescriptor.of(ADDRESS, ADDRESS));
-        MethodHandle magickSetResourceLimit = function(lookup, "MagickSetResourceLimit",
+        magickSetResourceLimit = function(lookup, "MagickSetResourceLimit",
                 FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_LONG));
         MethodHandle magickGetResourceLimit = function(lookup, "MagickGetResourceLimit",
                 FunctionDescriptor.of(JAVA_LONG, JAVA_INT));
@@ -414,6 +418,13 @@ public final class ImageMagickLibrary {
         return new IllegalStateException(t);
     }
 
+    /** Why the library could not be loaded, or null. */
+    public static String getLoadError() {
+        synchronized (initLock) {
+            return loadError;
+        }
+    }
+
     /**
      * Version string of the loaded library, like "ImageMagick 7.1.2-38 Q8 x64...".
      */
@@ -423,6 +434,25 @@ public final class ImageMagickLibrary {
 
     public String getLibraryPath() {
         return libraryPath;
+    }
+
+    /**
+     * Sets the most threads a conversion may use. The limit is process-wide: only
+     * for a process converting one image at a time, like the helper processes, see
+     * {@link ImageMagickServer}.
+     */
+    public synchronized void setThreadLimit(int threads) {
+        threads = Math.max(1, threads);
+        if (threads == threadLimit) {
+            return;
+        }
+        try {
+            if ((int) magickSetResourceLimit.invokeExact(THREAD_RESOURCE, (long) threads) == MAGICK_TRUE) {
+                threadLimit = threads;
+            }
+        } catch (Throwable t) {
+            throw rethrow(t);
+        }
     }
 
     // --- Conversions in progress: deadline and cancellation --------------------
