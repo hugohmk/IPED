@@ -173,13 +173,25 @@ public final class ImageMagickConverter {
             if (input.isEmpty()) {
                 return null;
             }
+            HeifDecoder heif = library.getHeifDecoder();
+            if (heif != null && input.blob != null && heif.isHeif(input.blob)) {
+                try {
+                    Dimension dimension = heif.ping(input.blob);
+                    if (dimension != null) {
+                        return dimension;
+                    }
+                } catch (IllegalArgumentException e) {
+                    logger.debug("HEIF ping failed: {}", e.getMessage());
+                    return null;
+                }
+            }
             try (Call call = library.startCall(timeoutMillis)) {
                 MemorySegment wand = library.newWand();
                 try {
                     if (input.monitor) {
                         library.setProgressMonitor(wand, call);
                     }
-                    boolean ok = read(wand, input, true);
+                    boolean ok = read(wand, input, true, call);
                     call.check();
                     if (!ok || library.getNumberImages(wand) == 0) {
                         logFailure(wand, "ping");
@@ -203,7 +215,7 @@ public final class ImageMagickConverter {
                     library.setProgressMonitor(wand, call);
                 }
                 library.setDensity(wand, density);
-                boolean ok = read(wand, input, false);
+                boolean ok = read(wand, input, false, call);
                 call.check();
                 if (!ok || library.getNumberImages(wand) == 0) {
                     logFailure(wand, "read");
@@ -261,7 +273,19 @@ public final class ImageMagickConverter {
         }
     }
 
-    private boolean read(MemorySegment wand, Input input, boolean ping) {
+    private boolean read(MemorySegment wand, Input input, boolean ping, Call call) {
+        HeifDecoder heif = library.getHeifDecoder();
+        if (!ping && heif != null && input.blob != null && heif.isHeif(input.blob)) {
+            try {
+                if (heif.read(library, wand, input.blob, call)) {
+                    return true;
+                }
+                // a sequence: ImageMagick reads it
+            } catch (IllegalArgumentException e) {
+                logger.debug("HEIF read failed: {}", e.getMessage());
+                return false;
+            }
+        }
         if (input.blob != null) {
             library.setFilename(wand, FIRST_FRAME);
             return ping ? library.pingImageBlob(wand, input.blob) : library.readImageBlob(wand, input.blob);

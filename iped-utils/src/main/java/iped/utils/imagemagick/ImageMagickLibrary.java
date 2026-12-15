@@ -60,6 +60,12 @@ public final class ImageMagickLibrary {
      */
     public static final String LIBRARY_PATH_PROP = "iped.imagemagick.library";
 
+    /**
+     * System property: false makes ImageMagick read HEIF/AVIF images through a
+     * temporary file, as its coder does, instead of {@link HeifDecoder}.
+     */
+    public static final String HEIF_FROM_MEMORY_PROP = "iped.imagemagick.heifFromMemory";
+
     private static final boolean IS_WINDOWS = System.getProperty("os.name").toLowerCase(Locale.ROOT)
             .startsWith("windows");
 
@@ -87,6 +93,7 @@ public final class ImageMagickLibrary {
 
     // StorageType
     private static final int CHAR_PIXEL = 1;
+    private static final int SHORT_PIXEL = 7;
 
     // RegistryType
     private static final int STRING_REGISTRY_TYPE = 3;
@@ -117,6 +124,9 @@ public final class ImageMagickLibrary {
 
     private final MemorySegment progressMonitor;
 
+    /** Reads HEIF/AVIF images from memory, or null. */
+    private final HeifDecoder heifDecoder;
+
     private final MethodHandle newMagickWand;
     private final MethodHandle destroyMagickWand;
     private final MethodHandle magickReadImage;
@@ -140,6 +150,7 @@ public final class ImageMagickLibrary {
     private final MethodHandle magickGetException;
     private final MethodHandle magickRelinquishMemory;
     private final MethodHandle magickSetResourceLimit;
+    private final MethodHandle magickConstituteImage;
     private int threadLimit = 1;
 
     /**
@@ -238,6 +249,8 @@ public final class ImageMagickLibrary {
         magickRelinquishMemory = function(lookup, "MagickRelinquishMemory", FunctionDescriptor.of(ADDRESS, ADDRESS));
         MethodHandle magickWandGenesis = function(lookup, "MagickWandGenesis", FunctionDescriptor.ofVoid());
         MethodHandle magickGetVersion = function(lookup, "MagickGetVersion", FunctionDescriptor.of(ADDRESS, ADDRESS));
+        magickConstituteImage = function(lookup, "MagickConstituteImage",
+                FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_LONG, JAVA_LONG, ADDRESS, JAVA_INT, ADDRESS));
         magickSetResourceLimit = function(lookup, "MagickSetResourceLimit",
                 FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_LONG));
         MethodHandle magickGetResourceLimit = function(lookup, "MagickGetResourceLimit",
@@ -290,6 +303,10 @@ public final class ImageMagickLibrary {
                 MethodType.methodType(int.class, MemorySegment.class, long.class, long.class, MemorySegment.class));
         progressMonitor = LINKER.upcallStub(progress,
                 FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_LONG, JAVA_LONG, ADDRESS), arena);
+
+        heifDecoder = Boolean.parseBoolean(System.getProperty(HEIF_FROM_MEMORY_PROP, "true"))
+                ? HeifDecoder.load(IS_WINDOWS ? Path.of(libraryPath).getParent() : null)
+                : null;
 
         logger.info("ImageMagick library loaded in-process: {} ({}), threads={}, area limit={}", version, libraryPath,
                 (long) magickGetResourceLimit.invokeExact(THREAD_RESOURCE),
@@ -481,6 +498,10 @@ public final class ImageMagickLibrary {
             this.deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis);
         }
 
+        long getId() {
+            return id;
+        }
+
         /** Whether ImageMagick may go on, cancelling the call if not. */
         boolean proceed() {
             if (cancelled) {
@@ -508,6 +529,16 @@ public final class ImageMagickLibrary {
         public void close() {
             calls.remove(id);
         }
+    }
+
+    /** Whether the call of this id must stop, for callbacks of other libraries. */
+    static boolean shouldCancel(long id) {
+        Call call = calls.get(id);
+        return call != null && !call.proceed();
+    }
+
+    HeifDecoder getHeifDecoder() {
+        return heifDecoder;
     }
 
     /**
@@ -696,6 +727,24 @@ public final class ImageMagickLibrary {
         try (Arena arena = Arena.ofConfined()) {
             return (int) magickExportImagePixels.invokeExact(wand, 0L, 0L, width, height, arena.allocateFrom(map),
                     CHAR_PIXEL, pixels) == MAGICK_TRUE;
+        } catch (Throwable t) {
+            throw rethrow(t);
+        }
+    }
+
+    /**
+     * Adds an image made of pixels to the wand, like reading it.
+     *
+     * @param map
+     *            order of the channels, like "RGB" or "RGBA"
+     * @param shortPixels
+     *            true if each channel takes 16 bits, else 8
+     */
+    public boolean constituteImage(MemorySegment wand, long width, long height, String map, boolean shortPixels,
+            MemorySegment pixels) {
+        try (Arena arena = Arena.ofConfined()) {
+            return (int) magickConstituteImage.invokeExact(wand, width, height, arena.allocateFrom(map),
+                    shortPixels ? SHORT_PIXEL : CHAR_PIXEL, pixels) == MAGICK_TRUE;
         } catch (Throwable t) {
             throw rethrow(t);
         }

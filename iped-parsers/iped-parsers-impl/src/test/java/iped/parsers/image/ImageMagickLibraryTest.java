@@ -37,7 +37,10 @@ import iped.utils.ExternalImageConverter;
 public class ImageMagickLibraryTest {
 
     private static final String[] FILES = { "test_OCR.psd", "test_OCR.svg", "test_lenaJp2.jp2", "test_horseGif.gif",
-            "test_lenaTiff.tiff", "test_lenaBmp.bmp", "test_lenaPng.png", "test_lenaJpeg.jpg", "test_OCR.tiff" };
+            "test_lenaTiff.tiff", "test_lenaBmp.bmp", "test_lenaPng.png", "test_lenaJpeg.jpg", "test_OCR.tiff",
+            // read from memory by libheif in the library modes, by ImageMagick's coder in
+            // the processes; 97x95 10 bit with alpha and 12 bit images use 16 bit pixels
+            "test_lenaHeic.heic", "test_lenaAvif.avif", "test_lenaHeic10Alpha.heic", "test_lenaAvif12.avif" };
 
     private static final String[] PROPS = { ExternalImageConverter.enabledProp,
             ExternalImageConverter.winToolPathPrefixProp, ExternalImageConverter.modeProp,

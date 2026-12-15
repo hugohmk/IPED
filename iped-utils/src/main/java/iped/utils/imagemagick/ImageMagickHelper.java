@@ -669,6 +669,10 @@ public final class ImageMagickHelper {
         if (library != null) {
             cmd.add(ChildProcessArgs.systemPropertyArg(ImageMagickLibrary.LIBRARY_PATH_PROP, library));
         }
+        String heifFromMemory = System.getProperty(ImageMagickLibrary.HEIF_FROM_MEMORY_PROP);
+        if (heifFromMemory != null) {
+            cmd.add("-D" + ImageMagickLibrary.HEIF_FROM_MEMORY_PROP + "=" + heifFromMemory);
+        }
         if (testCommands) {
             cmd.add("-D" + ImageMagickServer.TEST_PROP + "=true");
         }

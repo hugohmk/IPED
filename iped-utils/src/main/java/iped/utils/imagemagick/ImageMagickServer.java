@@ -104,7 +104,9 @@ public final class ImageMagickServer {
                 return;
             }
             out.writeByte(READY);
-            writeString(out, library.getVersion());
+            HeifDecoder heif = library.getHeifDecoder();
+            writeString(out, library.getVersion()
+                    + (heif != null ? ", HEIF read from memory by libheif " + heif.getVersion() : ""));
             out.flush();
             serve(in, out, library, new ImageMagickConverter(library, tempDir));
 
