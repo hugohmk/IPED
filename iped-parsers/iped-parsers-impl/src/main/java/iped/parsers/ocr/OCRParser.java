@@ -869,6 +869,17 @@ public class OCRParser extends AbstractParser implements AutoCloseable {
     }
 
     /**
+     * Pages in a row a helper could not render after which the rest of a PDF is
+     * skipped: e.g. a page count of millions for the pages there are. Each of them
+     * fails at once, unlike a process converting a page. High enough for pages
+     * after a damaged part of a PDF (e.g. carved) to be OCRed still.
+     */
+    private static final int MAX_PAGES_NOT_RENDERED_IN_A_ROW = 100;
+
+    /** Pages of a PDF not rendered that are logged each, the others are counted. */
+    private static final int MAX_PAGE_WARNINGS = 10;
+
+    /**
      * The pages of a PDF rendered and recognized in a helper, which opens the PDF:
      * the conversion out of IPED's process of {@link PDFToImage}, without a process
      * per page. As in {@link #parsePDF}, a page not rendered or not recognized is
@@ -891,23 +902,38 @@ public class OCRParser extends AbstractParser implements AutoCloseable {
             }
             throw failure;
         }
+        int notRendered = 0;
         try (session) {
-            for (int page = 0; page < session.getNumPages(); page++) {
+            int numPages = session.getNumPages();
+            int inARow = 0;
+            for (int page = 0; page < numPages; page++) {
                 int current = page;
                 String pageText;
                 try {
                     pageText = recognizePage(() -> textOf(() -> session.recognizePage(current, getDataPath(),
                             LANGUAGE, getPageSegMode(), 0)), itemPath, page);
                 } catch (PdfException e) {
-                    // as PDFToImage.convert
-                    LOGGER.warn("{} error creating image of page {} of {}: {}", Thread.currentThread().getName(),
-                            page, input.getAbsolutePath(), e.getMessage());
+                    notRendered++;
+                    if (notRendered <= MAX_PAGE_WARNINGS) {
+                        // as PDFToImage.convert
+                        LOGGER.warn("{} error creating image of page {} of {}: {}", Thread.currentThread().getName(),
+                                page, input.getAbsolutePath(), e.getMessage());
+                    }
+                    if (++inARow >= MAX_PAGES_NOT_RENDERED_IN_A_ROW && page + 1 < numPages) {
+                        LOGGER.warn("Skipping the last {} pages of {}: {} pages in a row could not be rendered",
+                                numPages - page - 1, itemPath, inARow);
+                        break;
+                    }
                     continue;
                 }
+                inARow = 0;
                 if (pageText != null) {
                     text.addPage(pageText, outputBase != null);
                 }
             }
+        }
+        if (notRendered > MAX_PAGE_WARNINGS) {
+            LOGGER.warn("{} pages of {} could not be rendered", notRendered, itemPath);
         }
     }
 

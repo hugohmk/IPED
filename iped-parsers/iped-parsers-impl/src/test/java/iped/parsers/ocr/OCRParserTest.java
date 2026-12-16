@@ -16,6 +16,7 @@ import java.util.Properties;
 
 import org.apache.commons.io.FileUtils;
 import org.apache.commons.lang3.SystemUtils;
+import org.apache.pdfbox.cos.COSName;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.PDPageContentStream;
@@ -250,6 +251,46 @@ public class OCRParserTest {
         System.setProperty(PDFToImage.PDFLIB_PROP, "icepdf");
         FileUtils.deleteDirectory(new File(OCR_OUTPUT_FOLDER_NAME));
         assertPDFParsing();
+    }
+
+    /**
+     * A page tree announcing a million pages for the one it has: a helper fails at
+     * once on each missing page, the rest of the PDF is skipped after a few.
+     */
+    @Test(timeout = 120000)
+    public void testOCRParserPDFPageCountTooHigh() throws IOException, SAXException, TikaException, SQLException {
+        assumeTrue(mode == OCRParser.Mode.HELPERS);
+        System.setProperty(PDFToImage.EXTERNAL_CONV_PROP, "true");
+        System.setProperty(PDFToImage.PDFLIB_PROP, "icepdf");
+        File pdf = File.createTempFile("iped-ocr-page-count", ".pdf");
+        try (PDDocument doc = new PDDocument()) {
+            addTextPage(doc, PDRectangle.LETTER, "ONLY PAGE TEXT");
+            doc.getPages().getCOSObject().setInt(COSName.COUNT, 1000000);
+            doc.save(pdf);
+        }
+        // generated pdf is smaller than the default ocr.minFileSize
+        System.setProperty(OCRParser.MIN_SIZE_PROP, "0");
+        Metadata metadata = new Metadata();
+        ContentHandler handler = new BodyContentHandler();
+        ParseContext context = new ParseContext();
+        context.set(ItemInfo.class,
+                new ItemInfo(0, testName.getMethodName(), null, null, testName.getMethodName(), false));
+        metadata.add(StandardParser.INDEXER_CONTENT_TYPE, "application/pdf");
+        context.set(OCROutputFolder.class, new OCROutputFolder(new File(OCR_OUTPUT_FOLDER_NAME)));
+        System.setProperty(OCRParser.LANGUAGE_PROP, "eng");
+        try (OCRParser parser = new OCRParser(); InputStream stream = new FileInputStream(pdf)) {
+            assumeTrue(parser.isEnabled());
+            assertMode(parser);
+            long start = System.nanoTime();
+            parser.parse(stream, handler, metadata, context);
+            long millis = (System.nanoTime() - start) / 1000000;
+            assertTrue(handler.toString(), handler.toString().contains("ONLY PAGE TEXT"));
+            // trying the million pages takes minutes
+            assertTrue("took " + millis + " ms", millis < 30000);
+        } finally {
+            System.clearProperty(OCRParser.MIN_SIZE_PROP);
+            pdf.delete();
+        }
     }
 
     private static void addTextPage(PDDocument doc, PDRectangle size, String text) throws IOException {
