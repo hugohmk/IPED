@@ -472,7 +472,9 @@
                                     <artifactItem>
                                         <groupId>org.imagemagick</groupId>
                                         <artifactId>imagemagick-zip</artifactId>
-                                        <version>7.1.1-43-q8-x64+dlls</version>
+                                        <!-- the "dll" build (shared libraries), called in-process by
+                                             iped.utils.imagemagick.ImageMagickLibrary -->
+                                        <version>7.1.2-38-q8-x64-dll</version>
                                         <type>zip</type>
                                         <overWrite>false</overWrite>
                                         <outputDirectory>${tools.dir}</outputDirectory>

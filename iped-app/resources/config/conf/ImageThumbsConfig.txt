@@ -12,6 +12,19 @@ enableExternalConv = true
 # Occasionally, GraphicsMagick may decode some formats better.
 externalConversionTool = imagemagick
 
+# How ImageMagick is called:
+#   helpers:   its library (MagickWand), in a few helper processes that are reused. A crash or a hang of ImageMagick
+#              only ends a helper, which is replaced.
+#   inprocess: its library, in the IPED process itself. A bit faster, but a crash of ImageMagick ends IPED, and a
+#              conversion that hangs can't be stopped.
+#   processes: one ImageMagick process per image, as before. The slowest.
+# The library needs ImageMagick 7.1 or later: on Linux it must be installed (libMagickWand-7.*.so.10). Otherwise, for
+# instance with ImageMagick 6, processes are started. Not used with GraphicsMagick.
+imageMagickMode = helpers
+
+# Most ImageMagick helper processes at once. "default" uses half the number of CPU cores.
+imageMagickHelpers = default
+
 # Density used for external conversion of vector images for low-resolution output (thumbnails).
 lowResDensity = 96
 

@@ -18,6 +18,8 @@ public class ImageThumbTaskConfig extends AbstractTaskPropertiesConfig {
 
     private boolean enableExternalConv = true;
     private boolean useGraphicsMagick = false;
+    private String imageMagickMode = "helpers";
+    private int imageMagickHelpers = 0;
     private boolean extractThumb = true;
     private boolean logGalleryRendering = false;
     private int minTimeout = 20;
@@ -37,6 +39,16 @@ public class ImageThumbTaskConfig extends AbstractTaskPropertiesConfig {
 
     public boolean isUseGraphicsMagick() {
         return useGraphicsMagick;
+    }
+
+    /** helpers, inprocess or processes, see ImageThumbsConfig.txt. */
+    public String getImageMagickMode() {
+        return imageMagickMode;
+    }
+
+    /** Most ImageMagick helper processes, 0 for the default. */
+    public int getImageMagickHelpers() {
+        return imageMagickHelpers;
     }
 
     public boolean isExtractThumb() {
@@ -112,6 +124,12 @@ public class ImageThumbTaskConfig extends AbstractTaskPropertiesConfig {
         } else {
             useGraphicsMagick = false;
         }
+
+        value = properties.getProperty("imageMagickMode");
+        if (value != null && !value.isBlank()) {
+            imageMagickMode = value.trim().toLowerCase();
+        }
+        imageMagickHelpers = properties.getIntProperty("imageMagickHelpers", 0, "default");
 
         minTimeout = properties.getIntProperty("imgConvTimeout", minTimeout);
         timeoutPerMB = properties.getIntProperty("imgConvTimeoutPerMB", timeoutPerMB);
