@@ -33,6 +33,7 @@ import org.slf4j.LoggerFactory;
 
 import iped.parsers.ocr.TesseractLibrary.Result;
 import iped.parsers.ocr.TesseractLibrary.Status;
+import iped.parsers.util.PDFToImage;
 import iped.utils.ChildProcessArgs;
 import iped.utils.JavaExecutable;
 import iped.utils.JvmFlags;
@@ -48,6 +49,9 @@ import iped.utils.JvmFlags;
  * A helper that does not answer in time, or whose caller is interrupted, is
  * killed. A crash is logged and taken as a Tesseract failure for that image.
  * Helpers left idle for a minute end, to give their memory back.
+ * <p>
+ * Helpers also render the pages of PDFs they recognize (see {@link PdfSession}),
+ * which IPED converts out of its process: no process is started per page.
  */
 public final class TesseractHelper {
 
@@ -156,6 +160,18 @@ public final class TesseractHelper {
         private static final long serialVersionUID = 1L;
 
         HelperRefusedException(String message) {
+            super(message);
+        }
+    }
+
+    /**
+     * Thrown when the helper could not open a PDF or render a page of it: the
+     * message is the reason. The helper answered normally.
+     */
+    public static class PdfException extends IOException {
+        private static final long serialVersionUID = 1L;
+
+        PdfException(String message) {
             super(message);
         }
     }
@@ -279,22 +295,7 @@ public final class TesseractHelper {
                 helper.out.writeLong(timeoutMillis);
                 image.writeTo(helper.out);
                 helper.out.flush();
-                byte status = helper.in.readByte();
-                switch (status) {
-                    case TesseractServer.OK:
-                        return new Result(Status.OK, TesseractServer.readText(helper.in));
-                    case TesseractServer.UNREADABLE:
-                        return new Result(Status.UNREADABLE, null);
-                    case TesseractServer.FAILED:
-                        return new Result(Status.FAILED, null);
-                    case TesseractServer.TIMEOUT:
-                        throw new TimeoutException("Tesseract timeout (" + timeoutMillis + " ms)");
-                    case TesseractServer.ERROR:
-                        String message = TesseractServer.readString(helper.in);
-                        throw new HelperErrorException(message);
-                    default:
-                        throw new IOException("Invalid answer of Tesseract helper " + helper.id + ": " + status);
-                }
+                return readResult(helper, helper.in.readByte(), timeoutMillis);
             });
             reusable = true;
             return result;
@@ -316,6 +317,251 @@ public final class TesseractHelper {
 
         } finally {
             release(helper, reusable);
+        }
+    }
+
+    /**
+     * Opens a PDF in a helper, to render and recognize its pages there, see
+     * {@link PdfSession}.
+     *
+     * @param pdfLibrary
+     *            the library rendering the pages, see {@link PDFToImage}
+     * @param resolution
+     *            the resolution of the images of the pages, in dpi
+     * @param itemPath
+     *            the item, for the messages of the helper in the log
+     * @throws PdfException
+     *             if the helper could not open the PDF
+     * @throws HelperUnavailableException
+     *             if no helper could be started
+     * @throws TimeoutException
+     *             if the helper did not answer in time, or the calling thread was
+     *             interrupted: the helper was killed
+     */
+    static PdfSession openPdf(File pdf, String pdfLibrary, int resolution, String itemPath)
+            throws IOException, TimeoutException {
+        PdfSession session = new PdfSession(pdf.getAbsolutePath(), pdfLibrary, resolution,
+                itemPath != null ? itemPath : "");
+        session.open();
+        return session;
+    }
+
+    /**
+     * A PDF open in a helper, which renders its pages and recognizes them, one
+     * after the other: the same helper keeps the document open for all of them.
+     * After a crash or a timeout, the next page goes to another helper, which opens
+     * the document again. Closing it closes the document, which the helper had
+     * open (e.g. a temporary file IPED deletes then), and frees the helper.
+     */
+    static final class PdfSession implements AutoCloseable {
+
+        private final String path;
+        private final String pdfLibrary;
+        private final int resolution;
+        private final String itemPath;
+        private TesseractHelper helper;
+        private int numPages;
+        // why the document could not be opened again after a crash: the next pages
+        // are not tried, they could crash helpers too
+        private String broken;
+
+        private PdfSession(String path, String pdfLibrary, int resolution, String itemPath) {
+            this.path = path;
+            this.pdfLibrary = pdfLibrary;
+            this.resolution = resolution;
+            this.itemPath = itemPath;
+        }
+
+        int getNumPages() {
+            return numPages;
+        }
+
+        /** Gets a helper and opens the document in it. */
+        private void open() throws IOException, TimeoutException {
+            TesseractHelper opening = acquire();
+            boolean reusable = false;
+            long request = requestIds.incrementAndGet();
+            opening.requestItems.put(request, itemPath);
+            try {
+                numPages = opening.withDeadline(NO_TIMEOUT_LIMIT, () -> {
+                    opening.out.writeByte(TesseractServer.CMD_PDF_OPEN);
+                    opening.out.writeLong(request);
+                    TesseractServer.writeString(opening.out, path);
+                    TesseractServer.writeString(opening.out, pdfLibrary);
+                    opening.out.writeInt(resolution);
+                    opening.out.flush();
+                    byte status = opening.in.readByte();
+                    if (status == TesseractServer.OK) {
+                        return opening.in.readInt();
+                    }
+                    if (status == TesseractServer.NOT_RENDERED) {
+                        throw new PdfException(TesseractServer.readString(opening.in));
+                    }
+                    throw new IOException("Invalid answer of Tesseract helper " + opening.id + ": " + status);
+                });
+                reusable = true;
+                helper = opening;
+
+            } catch (PdfException e) {
+                reusable = true;
+                throw e;
+
+            } catch (TimeoutException e) {
+                reusable = !opening.isKilled() && opening.process.isAlive();
+                throw e;
+
+            } catch (HelperCrashException e) {
+                crashedCount.incrementAndGet();
+                logger.warn("{} while opening {}", e.getMessage(), itemPath);
+                throw new PdfException(e.getMessage());
+
+            } finally {
+                if (helper != opening) {
+                    release(opening, reusable);
+                }
+            }
+        }
+
+        /**
+         * Renders a page and recognizes it, like {@link TesseractHelper#recognize}
+         * does with an image.
+         *
+         * @param page
+         *            the page, from 0
+         * @return the result; a helper crash gives {@link Status#FAILED}
+         * @throws PdfException
+         *             if the page could not be rendered, or the document opened again
+         *             in another helper
+         */
+        Result recognizePage(int page, String dataPath, String language, int pageSegMode, long timeoutMillis)
+                throws IOException, TimeoutException {
+            if (helper == null) {
+                if (broken != null) {
+                    throw new PdfException(broken);
+                }
+                try {
+                    open();
+                } catch (PdfException e) {
+                    broken = "not opened again: " + e.getMessage();
+                    throw e;
+                }
+            }
+            TesseractHelper current = helper;
+            boolean reusable = false;
+            long limit = timeoutMillis > 0 ? timeoutMillis + GRACE : NO_TIMEOUT_LIMIT;
+            long request = requestIds.incrementAndGet();
+            current.requestItems.put(request, itemPath);
+            try {
+                Result result = current.withDeadline(limit, () -> {
+                    current.out.writeByte(TesseractServer.CMD_PDF_PAGE);
+                    current.out.writeLong(request);
+                    TesseractServer.writeString(current.out, dataPath != null ? dataPath : "");
+                    TesseractServer.writeString(current.out, language);
+                    current.out.writeInt(pageSegMode);
+                    current.out.writeLong(timeoutMillis);
+                    current.out.writeInt(page);
+                    current.out.flush();
+                    byte status = current.in.readByte();
+                    if (status == TesseractServer.NOT_RENDERED) {
+                        throw new PdfException(TesseractServer.readString(current.in));
+                    }
+                    return readResult(current, status, timeoutMillis);
+                });
+                reusable = true;
+                return result;
+
+            } catch (HelperErrorException | PdfException e) {
+                // the helper answered normally
+                reusable = true;
+                if (e instanceof PdfException) {
+                    throw e;
+                }
+                throw new IOException(e.getMessage());
+
+            } catch (TimeoutException e) {
+                reusable = !current.isKilled() && current.process.isAlive();
+                throw e;
+
+            } catch (HelperCrashException e) {
+                crashedCount.incrementAndGet();
+                logger.warn("{} while recognizing page {} of {}", e.getMessage(), page + 1, itemPath);
+                return new Result(Status.FAILED, null);
+
+            } finally {
+                if (!reusable) {
+                    // the next page goes to another helper
+                    helper = null;
+                    release(current, false);
+                }
+            }
+        }
+
+        /**
+         * For tests: makes the helper of the session crash or hang, see
+         * {@link TesseractServer}. The next page goes to another helper.
+         */
+        void testCommand(byte command, long timeoutMillis) throws IOException, TimeoutException {
+            TesseractHelper current = helper;
+            helper = null;
+            try {
+                current.withDeadline(timeoutMillis, () -> {
+                    current.out.writeByte(command);
+                    current.out.flush();
+                    // the helper crashes or hangs: anything read is not an answer
+                    throw new IOException("Unexpected answer " + current.in.readByte());
+                });
+            } finally {
+                release(current, false);
+            }
+        }
+
+        /** Closes the document in the helper and frees the helper. */
+        @Override
+        public void close() {
+            TesseractHelper current = helper;
+            if (current == null) {
+                return;
+            }
+            helper = null;
+            boolean reusable = false;
+            try {
+                current.withDeadline(START_TIMEOUT, () -> {
+                    current.out.writeByte(TesseractServer.CMD_PDF_CLOSE);
+                    current.out.flush();
+                    byte status = current.in.readByte();
+                    if (status != TesseractServer.OK) {
+                        throw new IOException("Invalid answer of Tesseract helper " + current.id + ": " + status);
+                    }
+                    return null;
+                });
+                reusable = true;
+            } catch (IOException | TimeoutException e) {
+                // not reused: killed, its document is closed with it
+            } finally {
+                release(current, reusable);
+            }
+        }
+    }
+
+    /**
+     * Reads the answer to a recognition after its status.
+     */
+    private static Result readResult(TesseractHelper helper, byte status, long timeoutMillis)
+            throws IOException, TimeoutException {
+        switch (status) {
+            case TesseractServer.OK:
+                return new Result(Status.OK, TesseractServer.readText(helper.in));
+            case TesseractServer.UNREADABLE:
+                return new Result(Status.UNREADABLE, null);
+            case TesseractServer.FAILED:
+                return new Result(Status.FAILED, null);
+            case TesseractServer.TIMEOUT:
+                throw new TimeoutException("Tesseract timeout (" + timeoutMillis + " ms)");
+            case TesseractServer.ERROR:
+                String message = TesseractServer.readString(helper.in);
+                throw new HelperErrorException(message);
+            default:
+                throw new IOException("Invalid answer of Tesseract helper " + helper.id + ": " + status);
         }
     }
 
@@ -376,7 +622,8 @@ public final class TesseractHelper {
         try {
             return exchangeCall.run();
 
-        } catch (HelperRefusedException | HelperErrorException e) {
+        } catch (HelperRefusedException | HelperErrorException | PdfException e) {
+            // answers: the helper is in step
             throw e;
 
         } catch (OcrImage.SourceException e) {
@@ -572,9 +819,12 @@ public final class TesseractHelper {
         cmd.add(JavaExecutable.getPath());
         cmd.addAll(JvmFlags.NATIVE_AND_UNSAFE_NO_JAVAFX);
         // The work is done by Tesseract, in native memory: a small Java heap,
-        // committed when needed, a light JIT, no performance data file
+        // committed when needed, a light JIT, no performance data file. Pages of
+        // PDFs are rendered on the heap: the one a process converting pages has,
+        // when they are converted out of IPED's process (see OCRParser)
+        PDFToImage pdfSettings = new PDFToImage();
         cmd.add("-Xms8m");
-        cmd.add("-Xmx256m");
+        cmd.add("-Xmx" + (pdfSettings.isExternalConversion() ? pdfSettings.getExternalConversionMaxMemory() : "256m"));
         cmd.add("-XX:MinHeapFreeRatio=10");
         cmd.add("-XX:MaxHeapFreeRatio=30");
         cmd.add("-XX:+UseSerialGC");
@@ -627,7 +877,7 @@ public final class TesseractHelper {
         List<String> classpath = getClasspath();
         if (!classpath.stream().allMatch(ChildProcessArgs::canPassOnCommandLine)) {
             List<Path> paths = new ArrayList<>();
-            classpath.forEach(path -> paths.add(Path.of(path)));
+            classpath.forEach(path -> paths.add(Path.of(stripWildcard(path))));
             if (workingDir != null) {
                 paths.add(workingDir.toPath());
             }
@@ -635,7 +885,9 @@ public final class TesseractHelper {
             if (common != null) {
                 List<String> relative = new ArrayList<>();
                 for (String path : classpath) {
-                    relative.add(common.relativize(Path.of(path)).toString());
+                    String folder = stripWildcard(path);
+                    String name = common.relativize(Path.of(folder)).toString();
+                    relative.add(folder.equals(path) ? name : name + File.separator + "*");
                 }
                 classpath = relative;
                 workingDir = common.toFile();
@@ -699,7 +951,9 @@ public final class TesseractHelper {
 
     /**
      * The classes the helper needs: these ones and IPED's utilities, from the jar
-     * or folder each one comes from.
+     * or folder each one comes from, first; then, to render pages of PDFs, the
+     * classpath the processes converting pages have (PDFToImage): IPED's jars, or
+     * this process' one if the classes are not in jars (tests).
      */
     private static List<String> getClasspath() throws IOException {
         List<String> paths = new ArrayList<>();
@@ -713,7 +967,25 @@ public final class TesseractHelper {
                 throw new IOException("Classpath of " + c + " not found", e);
             }
         }
+        File first = new File(paths.get(0));
+        if (first.isFile()) {
+            paths.add(new File(first.getParentFile(), "*").getPath());
+        } else {
+            for (String entry : System.getProperty("java.class.path", "").split(File.pathSeparator)) {
+                if (!entry.isEmpty() && !paths.contains(entry)) {
+                    paths.add(entry);
+                }
+            }
+        }
         return paths;
+    }
+
+    /** The folder of a classpath entry with a wildcard ("folder/*"), else the entry. */
+    private static String stripWildcard(String path) {
+        if (path.endsWith(File.separator + "*") || path.endsWith("/*")) {
+            return path.substring(0, path.length() - 2);
+        }
+        return path;
     }
 
     /**

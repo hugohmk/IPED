@@ -12,23 +12,34 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
 import org.apache.commons.io.FileUtils;
 import org.apache.commons.lang3.SystemUtils;
+import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.pdmodel.PDPage;
+import org.apache.pdfbox.pdmodel.PDPageContentStream;
+import org.apache.pdfbox.pdmodel.common.PDRectangle;
+import org.apache.pdfbox.pdmodel.font.PDType1Font;
 import org.junit.AfterClass;
 import org.junit.BeforeClass;
 import org.junit.Test;
 
+import iped.parsers.ocr.TesseractHelper.PdfException;
+import iped.parsers.ocr.TesseractHelper.PdfSession;
 import iped.parsers.ocr.TesseractLibrary.Engine;
 import iped.parsers.ocr.TesseractLibrary.Result;
 import iped.parsers.ocr.TesseractLibrary.Status;
+import iped.parsers.util.PDFToImage;
 import iped.parsers.util.TestTools;
 
 /**
- * Tesseract in helper processes: same text as in this process, and a crash, a
- * hang or an interrupted caller only cost a helper.
+ * Tesseract in helper processes: same text as in this process, also for pages
+ * of PDFs they render, and a crash, a hang or an interrupted caller only cost a
+ * helper.
  */
 public class TesseractHelperTest {
 
@@ -201,5 +212,101 @@ public class TesseractHelperTest {
         // others start when needed
         assertEquals(Status.OK, TesseractHelper
                 .recognize(OcrImage.ofBytes(resource("test_OCR.png")), dataPath, "por", 1, 0, "again").getStatus());
+    }
+
+    /** A PDF with a line of text per page. */
+    private static File textPdf(String... lines) throws IOException {
+        File pdf = File.createTempFile("iped-helper-test", ".pdf");
+        try (PDDocument doc = new PDDocument()) {
+            for (String line : lines) {
+                PDPage page = new PDPage(PDRectangle.LETTER);
+                doc.addPage(page);
+                try (PDPageContentStream cs = new PDPageContentStream(doc, page)) {
+                    cs.beginText();
+                    cs.setFont(PDType1Font.HELVETICA_BOLD, 36);
+                    cs.newLineAtOffset(40, PDRectangle.LETTER.getHeight() - 60);
+                    cs.showText(line);
+                    cs.endText();
+                }
+            }
+            doc.save(pdf);
+        }
+        return pdf;
+    }
+
+    @Test
+    public void testPdfPagesSameTextAsInProcess() throws Exception {
+        File pdf = textPdf("FIRST PAGE TEXT", "SECOND PAGE TEXT");
+        try {
+            for (String library : new String[] { "icepdf", "pdfbox" }) {
+                PDFToImage local = PDFToImage.forRendering(library, 150);
+                local.load(pdf);
+                try (PdfSession session = TesseractHelper.openPdf(pdf, library, 150, "pdf")) {
+                    assertEquals(2, session.getNumPages());
+                    for (int page = 0; page < 2; page++) {
+                        String expected = inProcess(OcrImage.ofImage(local.renderPage(page)), "eng");
+                        Result result = session.recognizePage(page, dataPath, "eng", 1, 0);
+                        assertEquals(Status.OK, result.getStatus());
+                        assertEquals(library + " page " + page, expected, result.getText());
+                        assertTrue(result.getText(),
+                                result.getText().contains(page == 0 ? "FIRST PAGE TEXT" : "SECOND PAGE TEXT"));
+                    }
+                } finally {
+                    local.close();
+                }
+            }
+        } finally {
+            // the helper closed it: Windows does not delete open files
+            assertTrue("PDF still open", pdf.delete());
+        }
+    }
+
+    @Test
+    public void testPdfNotOpenedOrPageNotRendered() throws Exception {
+        File notPdf = File.createTempFile("iped-helper-test", ".pdf");
+        Files.write(notPdf.toPath(), "not a PDF".getBytes(StandardCharsets.US_ASCII));
+        try {
+            TesseractHelper.openPdf(notPdf, "icepdf", 150, "not a PDF").close();
+            fail("opened");
+        } catch (PdfException e) {
+            // the reason given by the helper
+        } finally {
+            notPdf.delete();
+        }
+        File pdf = textPdf("ONLY PAGE TEXT");
+        try (PdfSession session = TesseractHelper.openPdf(pdf, "icepdf", 150, "pdf")) {
+            try {
+                session.recognizePage(5, dataPath, "eng", 1, 0);
+                fail("rendered");
+            } catch (PdfException e) {
+                // no such page
+            }
+            // the helper is still in step
+            Result result = session.recognizePage(0, dataPath, "eng", 1, 0);
+            assertEquals(Status.OK, result.getStatus());
+            assertTrue(result.getText(), result.getText().contains("ONLY PAGE TEXT"));
+        } finally {
+            pdf.delete();
+        }
+    }
+
+    @Test
+    public void testPdfSessionGoesOnAfterCrash() throws Exception {
+        File pdf = textPdf("FIRST PAGE TEXT", "SECOND PAGE TEXT");
+        try (PdfSession session = TesseractHelper.openPdf(pdf, "icepdf", 150, "pdf")) {
+            assertEquals(Status.OK, session.recognizePage(0, dataPath, "eng", 1, 0).getStatus());
+            try {
+                session.testCommand(TesseractServer.CMD_TEST_CRASH, 30000);
+                fail("the helper did not crash");
+            } catch (IOException e) {
+                assertTrue(e.toString(), e instanceof TesseractHelper.HelperCrashException);
+            }
+            // another helper opens the PDF again for the next page
+            Result result = session.recognizePage(1, dataPath, "eng", 1, 0);
+            assertEquals(Status.OK, result.getStatus());
+            assertTrue(result.getText(), result.getText().contains("SECOND PAGE TEXT"));
+        } finally {
+            pdf.delete();
+        }
     }
 }

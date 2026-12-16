@@ -48,9 +48,12 @@ pdfToImgLib = icepdf
 
 # Performs the conversion of PDFs to images in a separate process, isolating OutOfMemoryErrors
 # and CPU usage from unfinished threads. More stable, but makes OCR slower.
+# With tesseractMode = helpers, the pages are converted in the Tesseract helper processes, which
+# recognize them: no process is started per page. Otherwise a process is started per page.
 externalPdfToImgConv = true
 
 # Maximum heap memory to be used by each WORKER during external conversion of PDFs to images.
+# With tesseractMode = helpers, the maximum heap of each Tesseract helper process instead.
 externalConvMaxMem = 512M
 
 # Process non-standard image formats (not directly supported by Tesseract).

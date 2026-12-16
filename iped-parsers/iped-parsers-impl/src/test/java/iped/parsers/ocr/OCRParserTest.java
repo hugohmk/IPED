@@ -75,8 +75,10 @@ public class OCRParserTest {
     public void setMode() throws IOException {
         System.setProperty(OCRParser.MODE_PROP, mode.name());
         OCRParser.resetForTests();
-        // set by testOCRParserPDF, which runs once per mode
+        // set by testOCRParserPDF and testOCRParserPDFRenderedInHelpers, which
+        // run once per mode
         System.clearProperty(PDFToImage.PDFLIB_PROP);
+        System.clearProperty(PDFToImage.EXTERNAL_CONV_PROP);
         // results of a previous mode would be read from the db instead of OCRing
         FileUtils.deleteDirectory(new File(OCR_OUTPUT_FOLDER_NAME));
     }
@@ -234,6 +236,20 @@ public class OCRParserTest {
         // System.setProperty(PDFToImage.EXTERNAL_CONV_PROP, "true");
         // FileUtils.deleteDirectory(new File(OCR_OUTPUT_FOLDER_NAME));
         // assertPDFParsing();
+    }
+
+    /**
+     * Pages converted out of this process: by the helpers that recognize them. The
+     * other modes start a process per page, which needs the jars of a release.
+     */
+    @Test
+    public void testOCRParserPDFRenderedInHelpers() throws IOException, SAXException, TikaException, SQLException {
+        assumeTrue(mode == OCRParser.Mode.HELPERS);
+        System.setProperty(PDFToImage.EXTERNAL_CONV_PROP, "true");
+        assertPDFParsing();
+        System.setProperty(PDFToImage.PDFLIB_PROP, "icepdf");
+        FileUtils.deleteDirectory(new File(OCR_OUTPUT_FOLDER_NAME));
+        assertPDFParsing();
     }
 
     private static void addTextPage(PDDocument doc, PDRectangle size, String text) throws IOException {

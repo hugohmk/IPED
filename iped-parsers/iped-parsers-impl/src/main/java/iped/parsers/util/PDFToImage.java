@@ -142,6 +142,19 @@ public class PDFToImage implements Closeable {
     }
 
     /**
+     * A converter that renders the pages in the calling process with the given
+     * library and resolution, whatever the system properties say: what the
+     * external conversion runs, in a process per page or in a Tesseract helper.
+     */
+    public static PDFToImage forRendering(String pdfLibrary, int resolution) {
+        PDFToImage converter = new PDFToImage();
+        converter.PDFLIB = pdfLibrary;
+        converter.RESOLUTION = resolution;
+        converter.externalConversion = false;
+        return converter;
+    }
+
+    /**
      * Whether the pages are converted in another process, into image files (see
      * {@link #convert(int, File)}), instead of {@link #render(int)}.
      */
@@ -149,7 +162,30 @@ public class PDFToImage implements Closeable {
         return externalConversion;
     }
 
-    private BufferedImage renderPage(int page) throws IOException {
+    /** The library that renders the pages: pdfbox or icepdf. */
+    public String getPdfLibrary() {
+        return PDFLIB;
+    }
+
+    /** The resolution of the images of the pages, in dpi. */
+    public int getResolution() {
+        return RESOLUTION;
+    }
+
+    /** The most heap of a process that converts pages, e.g. "512M". */
+    public String getExternalConversionMaxMemory() {
+        return externalConvMaxMem;
+    }
+
+    /**
+     * Renders a page in this process, like {@link #render(int)}.
+     *
+     * @return the image of the page (8 bit gray)
+     * @throws IOException
+     *             if the page could not be rendered (the libraries may also throw
+     *             runtime exceptions)
+     */
+    public BufferedImage renderPage(int page) throws IOException {
         if (PDFLIB.equals(PDFBOX)) {
             return pdfRenderer.renderImageWithDPI(page, RESOLUTION, ImageType.GRAY);
 
@@ -207,7 +243,11 @@ public class PDFToImage implements Closeable {
                 String classpath = jarDir + "/*"; //$NON-NLS-1$
                 // paths the command line would change (e.g. a file name with characters out of
                 // the ANSI code page) are encoded, see main()
+                // A process per page: the optimizing compiler would not pay back its
+                // work, nor would parallel garbage collection (about half the CPU of a
+                // page, the same image)
                 String[] cmd = { JavaExecutable.getPath(), "-cp", classpath, "-Xmx" + externalConvMaxMem,
+                        "-XX:+UseSerialGC", "-XX:TieredStopAtLevel=1", "-XX:-UsePerfData",
                         this.getClass().getCanonicalName(), ChildProcessArgs.encodeArg(input.getAbsolutePath()),
                         ChildProcessArgs.encodeArg(output.getAbsolutePath()),
                         String.valueOf(page), PDFLIB, String.valueOf(RESOLUTION) };
@@ -250,10 +290,7 @@ public class PDFToImage implements Closeable {
         int page = Integer.parseInt(args[2]);
 
         boolean success = false;
-        PDFToImage pdfConverter = new PDFToImage();
-        pdfConverter.PDFLIB = args[3];
-        pdfConverter.RESOLUTION = Integer.parseInt(args[4]);
-        pdfConverter.externalConversion = false;
+        PDFToImage pdfConverter = forRendering(args[3], Integer.parseInt(args[4]));
         try {
             pdfConverter.load(input);
             success = pdfConverter.convert(page, output);

@@ -3,6 +3,7 @@ package iped.parsers.ocr;
 import static java.lang.foreign.ValueLayout.JAVA_BYTE;
 import static java.lang.foreign.ValueLayout.JAVA_LONG;
 
+import java.awt.image.BufferedImage;
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
 import java.io.DataInputStream;
@@ -23,7 +24,9 @@ import java.util.Map;
 
 import iped.parsers.ocr.TesseractLibrary.Engine;
 import iped.parsers.ocr.TesseractLibrary.Result;
+import iped.parsers.util.PDFToImage;
 import iped.utils.ChildProcessArgs;
+import iped.utils.ImageUtil;
 
 /**
  * Main class of the helper processes started by {@link TesseractHelper}: they
@@ -44,7 +47,15 @@ import iped.utils.ChildProcessArgs;
  * <li>input: INPUT_FILE and a path, INPUT_BLOB and the size (-1 if unknown) and
  * chunks of bytes of an image file, or INPUT_RAW with width, height, bytes per
  * pixel (1 gray, 3 RGB) and chunks of pixels; chunks are an int length and the
- * bytes, ending with a length of 0.</li>
+ * bytes, ending with a length of 0;</li>
+ * <li>CMD_PDF_OPEN: request number, path of a PDF, library rendering it (see
+ * {@link PDFToImage}), resolution (dpi); answer: OK and the number of pages, or
+ * NOT_RENDERED and the reason. The PDF stays open for the next commands, until
+ * CMD_PDF_CLOSE or another CMD_PDF_OPEN;</li>
+ * <li>CMD_PDF_PAGE: request number, tessdata folder, language, page segmentation
+ * mode, timeout as CMD_OCR, page (from 0) of the PDF open; the page is rendered
+ * and recognized; answer as CMD_OCR, or NOT_RENDERED and the reason;</li>
+ * <li>CMD_PDF_CLOSE: answer OK.</li>
  * </ul>
  * Before each request, a line with {@link #REQUEST_MARK} and its number is
  * printed on the standard error, where Tesseract prints its messages, so IPED
@@ -54,10 +65,13 @@ import iped.utils.ChildProcessArgs;
 public final class TesseractServer {
 
     static final int MAGIC = 0x54455353;
-    static final int PROTOCOL_VERSION = 1;
+    static final int PROTOCOL_VERSION = 2;
 
     static final byte CMD_OCR = 1;
     static final byte CMD_EXIT = 3;
+    static final byte CMD_PDF_OPEN = 4;
+    static final byte CMD_PDF_PAGE = 5;
+    static final byte CMD_PDF_CLOSE = 6;
     /** Test commands, only if {@link #TEST_PROP} is true. */
     static final byte CMD_TEST_CRASH = 100;
     static final byte CMD_TEST_HANG = 101;
@@ -72,6 +86,7 @@ public final class TesseractServer {
     static final byte FAILED = 4;
     static final byte TIMEOUT = 5;
     static final byte ERROR = 6;
+    static final byte NOT_RENDERED = 7;
 
     /** Start of the lines marking requests on the standard error. */
     static final String REQUEST_MARK = "#iped-tesseract-request ";
@@ -137,9 +152,12 @@ public final class TesseractServer {
     private static void serve(DataInputStream in, DataOutputStream out, TesseractLibrary library,
             Map<String, Engine> engines) throws IOException, InterruptedException {
         boolean tests = Boolean.getBoolean(TEST_PROP);
+        // the PDF open, see CMD_PDF_OPEN
+        PDFToImage pdf = null;
         while (true) {
             int command = in.read();
             if (command == -1 || command == CMD_EXIT) {
+                closePdf(pdf);
                 return;
             }
             if (command == CMD_OCR) {
@@ -164,25 +182,48 @@ public final class TesseractServer {
                         } else {
                             result = engine.recognizeEncoded(input.data, timeout);
                         }
-                        switch (result.getStatus()) {
-                            case OK:
-                                out.writeByte(OK);
-                                writeText(out, result.getText());
-                                break;
-                            case UNREADABLE:
-                                out.writeByte(UNREADABLE);
-                                break;
-                            case FAILED:
-                                out.writeByte(FAILED);
-                                break;
-                            default:
-                                out.writeByte(TIMEOUT);
-                        }
+                        writeResult(out, result);
                     } catch (RuntimeException | IOException e) {
                         out.writeByte(ERROR);
                         writeString(out, e.getMessage() != null ? e.getMessage() : e.toString());
                     }
                 }
+            } else if (command == CMD_PDF_OPEN) {
+                long request = in.readLong();
+                String path = readString(in);
+                String pdfLibrary = readString(in);
+                int resolution = in.readInt();
+                System.err.println(REQUEST_MARK + request);
+                closePdf(pdf);
+                pdf = null;
+                // ImageIO readers decode images of PDFs: in the order of IPED's process
+                ImageUtil.updateImageIOPluginsPriority();
+                PDFToImage opened = PDFToImage.forRendering(pdfLibrary, resolution);
+                try {
+                    opened.load(new File(path));
+                    pdf = opened;
+                    out.writeByte(OK);
+                    out.writeInt(pdf.getNumPages());
+                } catch (Throwable e) {
+                    // any error of the libraries (e.g. out of memory, a class missing): the
+                    // PDF can't be converted, as when a process converting a page fails
+                    closePdf(opened);
+                    out.writeByte(NOT_RENDERED);
+                    writeString(out, describe(e));
+                }
+            } else if (command == CMD_PDF_PAGE) {
+                long request = in.readLong();
+                String dataPath = readString(in);
+                String language = readString(in);
+                int pageSegMode = in.readInt();
+                long timeout = in.readLong();
+                int page = in.readInt();
+                System.err.println(REQUEST_MARK + request);
+                recognizePdfPage(out, library, engines, pdf, page, dataPath, language, pageSegMode, timeout);
+            } else if (command == CMD_PDF_CLOSE) {
+                closePdf(pdf);
+                pdf = null;
+                out.writeByte(OK);
             } else if (tests && command == CMD_TEST_CRASH) {
                 // an invalid memory access, like a bug in a native library
                 MemorySegment.ofAddress(8).reinterpret(8).get(JAVA_LONG, 0);
@@ -192,6 +233,91 @@ public final class TesseractServer {
                 throw new IOException("Unknown command " + command);
             }
             out.flush();
+        }
+    }
+
+    /**
+     * Renders a page of the PDF open and recognizes it, as IPED does with the pages
+     * it renders itself (OCRParser).
+     */
+    private static void recognizePdfPage(DataOutputStream out, TesseractLibrary library, Map<String, Engine> engines,
+            PDFToImage pdf, int page, String dataPath, String language, int pageSegMode, long timeout)
+            throws IOException {
+        if (pdf == null) {
+            out.writeByte(ERROR);
+            writeString(out, "No PDF open");
+            return;
+        }
+        BufferedImage image;
+        try {
+            image = pdf.renderPage(page);
+        } catch (Throwable e) {
+            // any error of the libraries: the page is not converted, as when a process
+            // converting it fails
+            out.writeByte(NOT_RENDERED);
+            writeString(out, describe(e));
+            return;
+        }
+        try (Arena arena = Arena.ofConfined()) {
+            OcrImage ocrImage = OcrImage.ofImage(image);
+            image = null;
+            Engine engine = getEngine(library, engines, dataPath, language, pageSegMode);
+            MemorySegment data = ocrImage.toNative(arena);
+            Result result;
+            if (data == null) {
+                result = new Result(TesseractLibrary.Status.UNREADABLE, null);
+            } else if (ocrImage.getWidth() > 0) {
+                result = engine.recognizeRaw(data, ocrImage.getWidth(), ocrImage.getHeight(),
+                        ocrImage.getBytesPerPixel(), timeout);
+            } else {
+                result = engine.recognizeEncoded(data, timeout);
+            }
+            writeResult(out, result);
+        } catch (RuntimeException | IOException e) {
+            out.writeByte(ERROR);
+            writeString(out, e.getMessage() != null ? e.getMessage() : e.toString());
+        }
+    }
+
+    /** Heap size above which closing a PDF gives memory back. */
+    private static final long HEAP_TO_GIVE_BACK = 64L << 20;
+
+    /**
+     * Closes a PDF and gives the memory of its pages back to the system if the heap
+     * of the helper grew for them: a full collection shrinks it.
+     */
+    private static void closePdf(PDFToImage pdf) {
+        if (pdf == null) {
+            return;
+        }
+        try {
+            pdf.close();
+        } catch (Exception e) {
+            e.printStackTrace();
+        }
+        if (Runtime.getRuntime().totalMemory() > HEAP_TO_GIVE_BACK) {
+            System.gc();
+        }
+    }
+
+    private static String describe(Throwable e) {
+        return e.toString();
+    }
+
+    private static void writeResult(DataOutputStream out, Result result) throws IOException {
+        switch (result.getStatus()) {
+            case OK:
+                out.writeByte(OK);
+                writeText(out, result.getText());
+                break;
+            case UNREADABLE:
+                out.writeByte(UNREADABLE);
+                break;
+            case FAILED:
+                out.writeByte(FAILED);
+                break;
+            default:
+                out.writeByte(TIMEOUT);
         }
     }
 

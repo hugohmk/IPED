@@ -68,6 +68,8 @@ import org.xml.sax.SAXException;
 
 import iped.parsers.fork.ForkParser;
 import iped.parsers.ocr.TesseractHelper.HelperUnavailableException;
+import iped.parsers.ocr.TesseractHelper.PdfException;
+import iped.parsers.ocr.TesseractHelper.PdfSession;
 import iped.parsers.ocr.TesseractLibrary.Engine;
 import iped.parsers.ocr.TesseractLibrary.Result;
 import iped.parsers.standard.StandardParser;
@@ -828,6 +830,12 @@ public class OCRParser extends AbstractParser implements AutoCloseable {
     private void parsePDF(OcrText text, File input, String itemPath)
             throws IOException, SAXException, TikaException {
         PDFToImage pdfConverter = new PDFToImage();
+        if (pdfConverter.isExternalConversion() && getLibraryMode() == Mode.HELPERS) {
+            // out of IPED's process as well, without a process per page: the helper
+            // that recognizes the pages renders them
+            parsePDFInHelper(text, input, itemPath, pdfConverter);
+            return;
+        }
         try {
             pdfConverter.load(input);
             for (int page = 0; page < pdfConverter.getNumPages(); page++) {
@@ -861,14 +869,71 @@ public class OCRParser extends AbstractParser implements AutoCloseable {
     }
 
     /**
+     * The pages of a PDF rendered and recognized in a helper, which opens the PDF:
+     * the conversion out of IPED's process of {@link PDFToImage}, without a process
+     * per page. As in {@link #parsePDF}, a page not rendered or not recognized is
+     * logged and skipped.
+     */
+    private void parsePDFInHelper(OcrText text, File input, String itemPath, PDFToImage settings)
+            throws IOException, SAXException, TikaException {
+        PdfSession session;
+        try {
+            session = TesseractHelper.openPdf(input, settings.getPdfLibrary(), settings.getResolution(), itemPath);
+        } catch (PdfException e) {
+            // as PDFToImage.load in this process
+            throw new TikaException("Error loading PDF", e);
+        } catch (IOException | TimeoutException e) {
+            TikaException failure = recognitionFailure(e);
+            if (failure.toString().contains(TESSERACT_ERROR_MSG)) {
+                // e.g. no helper: as the pages that could not be recognized
+                LOGGER.warn("Skipping OCR of " + itemPath + ": " + failure.getMessage());
+                return;
+            }
+            throw failure;
+        }
+        try (session) {
+            for (int page = 0; page < session.getNumPages(); page++) {
+                int current = page;
+                String pageText;
+                try {
+                    pageText = recognizePage(() -> textOf(() -> session.recognizePage(current, getDataPath(),
+                            LANGUAGE, getPageSegMode(), 0)), itemPath, page);
+                } catch (PdfException e) {
+                    // as PDFToImage.convert
+                    LOGGER.warn("{} error creating image of page {} of {}: {}", Thread.currentThread().getName(),
+                            page, input.getAbsolutePath(), e.getMessage());
+                    continue;
+                }
+                if (pageText != null) {
+                    text.addPage(pageText, outputBase != null);
+                }
+            }
+        }
+    }
+
+    /** A recognition in a helper or in this process. */
+    private interface Recognition {
+        Result run() throws IOException, TimeoutException;
+    }
+
+    /** The text of a page, see {@link #recognizePage(PageText, String, int)}. */
+    private interface PageText {
+        String get() throws IOException, TikaException;
+    }
+
+    private String recognizePage(OcrImage image, String itemPath, int page) throws IOException, TikaException {
+        return recognizePage(() -> recognize(image, itemPath), itemPath, page);
+    }
+
+    /**
      * Same as {@link #parsePage}: a Tesseract error on a page is logged and the
      * page skipped.
      *
      * @return the text, or null if the page was skipped
      */
-    private String recognizePage(OcrImage image, String itemPath, int page) throws IOException, TikaException {
+    private String recognizePage(PageText pageText, String itemPath, int page) throws IOException, TikaException {
         try {
-            return recognize(image, itemPath);
+            return pageText.get();
         } catch (TikaException e) {
             if (e.toString().contains(TESSERACT_ERROR_MSG)) {
                 LOGGER.warn("Skipping OCR of page " + (page + 1) + " of " + itemPath + ": " + e.getMessage());
@@ -898,38 +963,28 @@ public class OCRParser extends AbstractParser implements AutoCloseable {
         if (image == null) {
             throw new TikaException(TESSERACT_ERROR_MSG + "(image could not be encoded)");
         }
+        return textOf(() -> getLibraryMode() == Mode.HELPERS
+                ? TesseractHelper.recognize(image, getDataPath(), LANGUAGE, getPageSegMode(), 0, itemPath)
+                : recognizeInProcess(image));
+    }
+
+    /**
+     * The text of a recognition, see {@link #recognize(OcrImage, String)}.
+     *
+     * @throws PdfException
+     *             if a helper could not render a page of a PDF
+     */
+    private String textOf(Recognition recognition) throws IOException, TikaException {
         Result result;
         try {
-            if (getLibraryMode() == Mode.HELPERS) {
-                try {
-                    result = TesseractHelper.recognize(image, getDataPath(), LANGUAGE, getPageSegMode(), 0, itemPath);
-                } catch (HelperUnavailableException e) {
-                    // nothing was read from the image: the next images go to tesseract
-                    // processes if helpers are not available anymore
-                    if (!TesseractHelper.isAvailable() && helpersLost.compareAndSet(false, true)) {
-                        LOGGER.error("Tesseract helpers not available anymore, tesseract processes used instead");
-                        effectiveMode = Mode.PROCESSES;
-                    }
-                    throw new TikaException(TESSERACT_ERROR_MSG + "(no Tesseract helper: " + e.getMessage() + ")", e);
-                }
-            } else {
-                result = recognizeInProcess(image);
-            }
-        } catch (TimeoutException e) {
-            // the helper was killed, as the thread was interrupted (e.g. parsing timeout)
-            // or after the last resort limit
-            if (Thread.currentThread().isInterrupted()) {
-                throw new TikaException(this.getClass().getSimpleName() + " interrupted", e);
-            }
-            throw new TikaException(TESSERACT_ERROR_MSG + "(" + e.getMessage() + ")", e);
+            result = recognition.run();
+        } catch (PdfException e) {
+            // the caller tells about the page
+            throw e;
         } catch (OcrImage.SourceException e) {
             throw (IOException) e.getCause();
-        } catch (IOException e) {
-            if (Thread.currentThread().isInterrupted()) {
-                throw new TikaException(this.getClass().getSimpleName() + " interrupted", e);
-            }
-            // e.g. a language without traineddata: tesseract exits with an error
-            throw new TikaException(TESSERACT_ERROR_MSG + "(" + e.getMessage() + ")", e);
+        } catch (IOException | TimeoutException e) {
+            throw recognitionFailure(e);
         }
         switch (result.getStatus()) {
             case OK:
@@ -942,6 +997,29 @@ public class OCRParser extends AbstractParser implements AutoCloseable {
                 // cancelled: the thread was interrupted
                 throw new TikaException(this.getClass().getSimpleName() + " interrupted");
         }
+    }
+
+    /**
+     * The exception of a recognition that could not be made, see
+     * {@link #recognize(OcrImage, String)}.
+     */
+    private TikaException recognitionFailure(Exception e) {
+        if (e instanceof HelperUnavailableException) {
+            // nothing was read from the image: the next images go to tesseract
+            // processes if helpers are not available anymore
+            if (!TesseractHelper.isAvailable() && helpersLost.compareAndSet(false, true)) {
+                LOGGER.error("Tesseract helpers not available anymore, tesseract processes used instead");
+                effectiveMode = Mode.PROCESSES;
+            }
+            return new TikaException(TESSERACT_ERROR_MSG + "(no Tesseract helper: " + e.getMessage() + ")", e);
+        }
+        // a helper killed (TimeoutException), as the thread was interrupted (e.g.
+        // parsing timeout) or after the last resort limit, or an error answer, e.g. a
+        // language without traineddata: tesseract exits with an error
+        if (Thread.currentThread().isInterrupted()) {
+            return new TikaException(this.getClass().getSimpleName() + " interrupted", e);
+        }
+        return new TikaException(TESSERACT_ERROR_MSG + "(" + e.getMessage() + ")", e);
     }
 
     private Result recognizeInProcess(OcrImage image) throws IOException {
