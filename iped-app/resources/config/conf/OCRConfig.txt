@@ -14,6 +14,22 @@ skipKnownFiles = true
 # Tesseract layout analysis mode, e.g.: 1 - with OSD (orientation & script detection); 3 - no OSD (Tesseract default)
 pageSegMode = 1
 
+# How Tesseract is run:
+# helpers   - the Tesseract library in helper processes, which keep the language data loaded for the next
+#             images: no process per image (default). A crash of Tesseract or of an image library only ends a
+#             helper, which is replaced.
+# inprocess - the Tesseract library in the IPED process: about as fast as helpers, with less memory, but a
+#             crash of Tesseract or of an image library ends the processing.
+# processes - a tesseract process per image, as in IPED 4.3 and earlier.
+# The library needs Tesseract 5: on Linux the installed one (libtesseract.so.5). If it can't be loaded,
+# tesseract processes are used. With external parsing (enableExternalParsing in ParsingTaskConfig.txt),
+# Tesseract runs in-process in the external parsing processes, which are isolated already.
+tesseractMode = helpers
+
+# Maximum number of Tesseract helper processes. Each one recognizes an image at a time.
+# "default" uses the number of processing threads (numThreads in LocalConfig.txt).
+tesseractHelpers = default
+
 # Minimum file size (bytes) to submit to OCR
 minFileSize2OCR = 1K
 

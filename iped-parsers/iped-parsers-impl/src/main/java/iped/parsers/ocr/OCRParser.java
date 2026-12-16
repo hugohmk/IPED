@@ -1,6 +1,6 @@
 /*
  * Copyright 2012-2014, Luis Filipe da Cruz Nassif
- * 
+ *
  * This file is part of Indexador e Processador de Evidências Digitais (IPED).
  *
  * IPED is free software: you can redistribute it and/or modify
@@ -25,6 +25,8 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.Reader;
+import java.lang.foreign.Arena;
+import java.lang.foreign.MemorySegment;
 import java.nio.file.Files;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -36,9 +38,11 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Random;
 import java.util.Set;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import javax.imageio.ImageIO;
@@ -62,6 +66,10 @@ import org.sqlite.SQLiteConfig.SynchronousMode;
 import org.xml.sax.ContentHandler;
 import org.xml.sax.SAXException;
 
+import iped.parsers.fork.ForkParser;
+import iped.parsers.ocr.TesseractHelper.HelperUnavailableException;
+import iped.parsers.ocr.TesseractLibrary.Engine;
+import iped.parsers.ocr.TesseractLibrary.Result;
 import iped.parsers.standard.StandardParser;
 import iped.parsers.util.CharCountContentHandler;
 import iped.parsers.util.ItemInfo;
@@ -76,14 +84,18 @@ import iped.utils.ImageUtil;
  * imagem para cada página. Outra opção seria extrair as imagens do PDF, mas
  * alguns softwares de digitalização geram várias imagens por página e algumas
  * linhas de texto são cortadas pelas bordas das imagens.
- * 
+ * <p>
+ * Tesseract runs as its library in helper processes by default, see
+ * {@link Mode}: images and texts go through memory and pipes, without the
+ * temporary files of a tesseract process per image.
+ *
  * @author Nassif
  *
  */
 public class OCRParser extends AbstractParser implements AutoCloseable {
 
     /**
-     * 
+     *
      */
     private static final long serialVersionUID = 1L;
 
@@ -125,6 +137,44 @@ public class OCRParser extends AbstractParser implements AutoCloseable {
     public static final String TEXT_DIR = "text"; //$NON-NLS-1$
     public static final String PROCESS_NON_STANDARD_FORMATS_PROP = "ocr.processNonStandard"; //$NON-NLS-1$
     public static final String MAX_CONV_IMAGE_SIZE_PROP = "ocr.maxConvImageSize"; //$NON-NLS-1$
+    /** How Tesseract is run, see {@link Mode}. */
+    public static final String MODE_PROP = "ocr.tesseractMode";
+    /** Most helper processes at once in {@link Mode#HELPERS}, 0 for the default. */
+    public static final String HELPERS_PROP = "ocr.tesseractHelpers";
+
+    /** How Tesseract is run. */
+    public enum Mode {
+        /**
+         * The Tesseract library in helper processes, which keep the language data
+         * loaded between images: a crash ends a helper, not IPED.
+         */
+        HELPERS,
+        /**
+         * The Tesseract library in this process: the fastest, but a crash of Tesseract
+         * or of an image library ends IPED.
+         */
+        INPROCESS,
+        /** A tesseract process per image, the way older versions of IPED did it. */
+        PROCESSES;
+
+        /** Parses a mode name, case ignored ("processes" = "process"). */
+        public static Mode parse(String name) {
+            String value = name == null ? "" : name.trim().toUpperCase(Locale.ROOT);
+            if (value.equals("PROCESS")) {
+                return PROCESSES;
+            }
+            if (value.equals("IN-PROCESS") || value.equals("IN_PROCESS")) {
+                return INPROCESS;
+            }
+            return value.isEmpty() ? HELPERS : Mode.valueOf(value);
+        }
+    }
+
+    /**
+     * Largest image read into memory to be sent to Tesseract when it is not a
+     * file already: larger ones go through a temporary file, as before.
+     */
+    private static final long MAX_IN_MEMORY = 32 << 20;
 
     private boolean ENABLED = Boolean.valueOf(System.getProperty(ENABLE_PROP, "false")); //$NON-NLS-1$
     private String TOOL_PATH = System.getProperty(TOOL_PATH_PROP, ""); //$NON-NLS-1$
@@ -137,8 +187,18 @@ public class OCRParser extends AbstractParser implements AutoCloseable {
             .asList(System.getProperty(SUBSET_TO_OCR, SUBSET_SEPARATOR).split(SUBSET_SEPARATOR)); // $NON-NLS-1$;
     private boolean PROCESS_NON_STANDARD_FORMATS = Boolean.valueOf(System.getProperty(PROCESS_NON_STANDARD_FORMATS_PROP, "true")); //$NON-NLS-1$
     private int MAX_CONV_IMAGE_SIZE = Integer.valueOf(System.getProperty(MAX_CONV_IMAGE_SIZE_PROP, "3000")); //$NON-NLS-1$
+    private Mode MODE = Mode.parse(System.getProperty(MODE_PROP, "helpers"));
+    private int MAX_HELPERS = Integer.parseInt(System.getProperty(HELPERS_PROP, "0").trim());
 
     private static AtomicBoolean checked = new AtomicBoolean();
+
+    /**
+     * The mode used, set by the first parser created with OCR enabled: the one
+     * configured, or {@link Mode#PROCESSES} if the library can't be used.
+     */
+    private static volatile Mode effectiveMode = Mode.PROCESSES;
+
+    private static final AtomicBoolean helpersLost = new AtomicBoolean();
 
     private static HashMap<File, Connection> connMap = new HashMap<>();
 
@@ -147,10 +207,10 @@ public class OCRParser extends AbstractParser implements AutoCloseable {
     private static final Set<MediaType> nonImageSupportedTypes = getNonImageSupportedTypes();
 
     private static final Map<String,Set<MediaType>> librarySupportedTypes = getLibrarySupportedTypes();
-    
+
     private static final Set<MediaType> imageSupportedTypes = new HashSet<MediaType>();
     private static final Set<MediaType> allSupportedTypes = new HashSet<MediaType>();
-    
+
     // Root folder to store ocr results
     private File outputBase;
     private String[] command;
@@ -159,7 +219,7 @@ public class OCRParser extends AbstractParser implements AutoCloseable {
     static {
         imageSupportedTypes.addAll(directSupportedTypes);
         imageSupportedTypes.addAll(nonStandardSupportedTypes);
-        
+
         allSupportedTypes.addAll(imageSupportedTypes);
         allSupportedTypes.addAll(nonImageSupportedTypes);
     }
@@ -170,7 +230,7 @@ public class OCRParser extends AbstractParser implements AutoCloseable {
 
     private static Set<MediaType> getDirectSupportedTypes() {
         HashSet<MediaType> types = new HashSet<MediaType>();
-        
+
         types.add(MediaType.image("png")); //$NON-NLS-1$
         types.add(MediaType.image("jpeg")); //$NON-NLS-1$
         types.add(MediaType.image("tiff")); //$NON-NLS-1$
@@ -181,21 +241,21 @@ public class OCRParser extends AbstractParser implements AutoCloseable {
 
         return types;
     }
-    
+
     private static Set<MediaType> getNonImageSupportedTypes() {
         HashSet<MediaType> types = new HashSet<MediaType>();
         types.add(MediaType.application("pdf")); //$NON-NLS-1$
         return types;
     }
-    
+
     private static Set<MediaType> getNonStandardSupportedTypes() {
         HashSet<MediaType> types = new HashSet<MediaType>();
-        
+
         types.add(MediaType.image("gif")); //$NON-NLS-1$
         types.add(MediaType.image("jp2")); //$NON-NLS-1$
         types.add(MediaType.image("jpx")); //$NON-NLS-1$
         types.add(MediaType.image("webp")); //$NON-NLS-1$
-        
+
         types.add(MediaType.image("aces")); //$NON-NLS-1$
         types.add(MediaType.image("emf")); //$NON-NLS-1$
         types.add(MediaType.image("heic")); //$NON-NLS-1$
@@ -213,13 +273,13 @@ public class OCRParser extends AbstractParser implements AutoCloseable {
         types.add(MediaType.image("x-rgb")); //$NON-NLS-1$
         types.add(MediaType.image("x-xbitmap")); //$NON-NLS-1$
         types.add(MediaType.image("x-jbig2"));
-        
+
         return types;
     }
 
     private static Map<String, Set<MediaType>> getLibrarySupportedTypes() {
         Map<String, Set<MediaType>> libraryToTypes = new HashMap<String, Set<MediaType>>();
-        
+
         HashSet<MediaType> types = new HashSet<MediaType>();
         types.add(MediaType.image("gif")); //$NON-NLS-1$
         libraryToTypes.put("libgif", types); //$NON-NLS-1$
@@ -232,7 +292,7 @@ public class OCRParser extends AbstractParser implements AutoCloseable {
         types = new HashSet<MediaType>();
         types.add(MediaType.image("webp")); //$NON-NLS-1$
         libraryToTypes.put("libwebp", types); //$NON-NLS-1$
-        
+
         return libraryToTypes;
     }
 
@@ -243,6 +303,23 @@ public class OCRParser extends AbstractParser implements AutoCloseable {
 
     public boolean isEnabled() {
         return this.ENABLED;
+    }
+
+    /** The mode used by the parsers of this process, see {@link Mode}. */
+    public static Mode getEffectiveMode() {
+        return effectiveMode;
+    }
+
+    /**
+     * For tests: the next parser created with OCR enabled checks Tesseract again,
+     * in its own mode.
+     */
+    static void resetForTests() {
+        synchronized (checked) {
+            checked.set(false);
+            effectiveMode = Mode.PROCESSES;
+            helpersLost.set(false);
+        }
     }
 
     public OCRParser() {
@@ -256,8 +333,17 @@ public class OCRParser extends AbstractParser implements AutoCloseable {
         try {
             synchronized (checked) {
                 if (ENABLED && !checked.getAndSet(true)) {
-                    List<String> info = checkVersionInfo(cmd[0], "-v"); //$NON-NLS-1$
                     LOGGER = LoggerFactory.getLogger(OCRParser.class);
+                    List<String> info = null;
+                    if (MODE != Mode.PROCESSES) {
+                        info = checkLibrary();
+                    }
+                    if (info == null) {
+                        info = checkVersionInfo(cmd[0], "-v");
+                        effectiveMode = Mode.PROCESSES;
+                    } else {
+                        effectiveMode = getLibraryMode();
+                    }
                     LOGGER.info("Detected Tesseract " + (info.isEmpty() ? "" : info.get(0))); //$NON-NLS-1$
                     if (info.size() <= 1) {
                         LOGGER.info("No Tesseract optional image libraries detected."); //$NON-NLS-1$
@@ -276,6 +362,87 @@ public class OCRParser extends AbstractParser implements AutoCloseable {
         } catch (IOException | InterruptedException e) {
             throw new RuntimeException("Error running " + cmd[0], e); //$NON-NLS-1$
         }
+    }
+
+    /**
+     * The mode of the library: in-process if configured, or in the external
+     * parsing processes, which are isolated already (a crash ends one of them,
+     * which is replaced), else helpers. Never in-process as a fallback.
+     */
+    private Mode getLibraryMode() {
+        if (MODE == Mode.INPROCESS || Boolean.getBoolean(ForkParser.IN_FORK_SERVER_PROP)) {
+            return Mode.INPROCESS;
+        }
+        return Mode.HELPERS;
+    }
+
+    /** Folder of the Tesseract build shipped with IPED, on Windows. */
+    private File getWindowsDir() {
+        return TOOL_PATH.isEmpty() ? null : new File(TOOL_PATH);
+    }
+
+    /**
+     * The tessdata folder: the one of the build shipped with IPED on Windows,
+     * otherwise Tesseract's default, like the tesseract command.
+     */
+    private String getDataPath() {
+        if (TOOL_PATH.isEmpty() || !System.getProperty("os.name").toLowerCase(Locale.ROOT).startsWith("windows")) {
+            return null;
+        }
+        String prefix = System.getenv("TESSDATA_PREFIX");
+        if (prefix != null && !prefix.isEmpty()) {
+            // the executable reads it before its own folder: Tesseract's default
+            return null;
+        }
+        return new File(TOOL_PATH, "tessdata").getAbsolutePath();
+    }
+
+    private int getPageSegMode() {
+        return Integer.parseInt(PAGESEGMODE.trim());
+    }
+
+    /**
+     * Checks that the Tesseract library can be used in the configured mode.
+     *
+     * @return the version and the optional image libraries, like
+     *         {@link #checkVersionInfo}, or null if it can't be used (logged): then
+     *         tesseract processes are used
+     */
+    private List<String> checkLibrary() {
+        String description;
+        Mode mode = getLibraryMode();
+        try {
+            int pageSegMode = getPageSegMode();
+            // 0 (OSD only) and 2 (layout only) produce no text with the executable,
+            // the library would recognize: they and invalid modes run the executable
+            if (pageSegMode < 0 || pageSegMode > 13 || pageSegMode == 0 || pageSegMode == 2) {
+                throw new IOException("page segmentation mode " + pageSegMode + " not supported by the library");
+            }
+            if (mode == Mode.HELPERS) {
+                TesseractHelper.configure(getWindowsDir(), MAX_HELPERS);
+                description = TesseractHelper.checkAvailable();
+            } else {
+                TesseractLibrary library = TesseractLibrary.get(getWindowsDir());
+                if (library == null) {
+                    String reason = TesseractLibrary.getLoadError();
+                    throw new IOException(reason != null ? reason : "Tesseract library not found");
+                }
+                library.redirectMessages(message -> LOGGER.debug("OCR msg from Leptonica\t{}", message));
+                description = library.getDescription();
+            }
+        } catch (Exception e) {
+            LOGGER.warn("Tesseract library not used, tesseract processes will be used instead: {}", e.getMessage());
+            return null;
+        }
+        LOGGER.info("Tesseract library used {}", mode == Mode.HELPERS
+                ? "in up to " + TesseractHelper.getMaxHelpers() + " helper processes"
+                : "in-process");
+        // the same information as "tesseract -v": version, then image libraries
+        List<String> lines = new ArrayList<>();
+        String version = description.replace("Tesseract", "").trim();
+        lines.add(version);
+        lines.add(description);
+        return extractInfo(lines);
     }
 
     private boolean isFromBookmarkToOCR(ItemInfo ocrContext) {
@@ -330,6 +497,90 @@ public class OCRParser extends AbstractParser implements AutoCloseable {
     }
 
     /**
+     * The text OCRed from the pages of an item: written to the XHTML page by page,
+     * trimmed, and kept as Tesseract wrote it, to be stored.
+     */
+    private static final class OcrText {
+
+        private final XHTMLContentHandler xhtml;
+        private final StringBuilder stored = new StringBuilder();
+
+        OcrText(XHTMLContentHandler xhtml) {
+            this.xhtml = xhtml;
+        }
+
+        void addPage(String pageText, boolean store) throws SAXException {
+            xhtml.characters(pageText.trim());
+            if (store) {
+                // a line break before each page, as IOUtil.copyFile(page, output, true)
+                // appends the text files of the pages in the processes mode; the whole
+                // text is trimmed before it is stored
+                stored.append('\n').append(pageText);
+            }
+        }
+    }
+
+    /**
+     * The item being OCRed, read as needed: the library modes do not need a file,
+     * except for the formats IPED reads itself before OCR (PDF, TIFF, others).
+     */
+    private static final class Source {
+
+        private final TikaInputStream stream;
+        private final TemporaryResources tmp;
+        private final long size;
+        private byte[] bytes;
+        private File file;
+
+        Source(TikaInputStream stream, TemporaryResources tmp, long size) {
+            this.stream = stream;
+            this.tmp = tmp;
+            this.size = size;
+        }
+
+        /** The item as a file: a temporary copy if it is not a file already. */
+        File getFile() throws IOException {
+            if (file == null) {
+                if (bytes != null) {
+                    // read into memory before: a copy of the bytes
+                    file = tmp.createTemporaryFile();
+                    Files.write(file.toPath(), bytes);
+                } else {
+                    file = stream.getFile();
+                }
+            }
+            return file;
+        }
+
+        /** The item for the Tesseract library: its file, or its bytes. */
+        OcrImage getImage() throws IOException {
+            if (file != null || stream.hasFile()) {
+                return OcrImage.ofFile(getFile());
+            }
+            if (bytes == null) {
+                if (size < 0 || size > MAX_IN_MEMORY) {
+                    return OcrImage.ofFile(getFile());
+                }
+                bytes = IOUtils.toByteArray(stream);
+            }
+            return OcrImage.ofBytes(bytes);
+        }
+
+        /** Same as {@link ImageUtil#isCompressedBMP(File)}, without needing a file. */
+        boolean isCompressedBMP() throws IOException {
+            if (file != null) {
+                return ImageUtil.isCompressedBMP(file);
+            }
+            byte[] b = new byte[34];
+            int read = stream.peek(b);
+            if (read >= b.length) {
+                return !(b[30] == 0 && b[31] == 0 && b[32] == 0 && b[33] == 0);
+            }
+            return true;
+        }
+    }
+
+    /**
      * Executes the configured external command and passes the given document stream
      * as a simple XHTML document to the given SAX content handler.
      */
@@ -349,10 +600,21 @@ public class OCRParser extends AbstractParser implements AutoCloseable {
         String outFileName = null;
         try {
             TikaInputStream tikaStream = TikaInputStream.get(stream, tmp);
-            File input = tikaStream.getFile();
-            long size = tikaStream.getLength();
+            boolean library = effectiveMode != Mode.PROCESSES;
+            File input = null;
+            long size;
+            if (!library) {
+                input = tikaStream.getFile();
+                size = tikaStream.getLength();
+            } else {
+                // the length only, without making a copy of the item
+                size = tikaStream.hasLength() ? tikaStream.getLength() : -1;
+            }
             if (metadata.get(Metadata.CONTENT_LENGTH) != null)
                 size = Long.parseLong(metadata.get(Metadata.CONTENT_LENGTH));
+            if (size < 0)
+                size = tikaStream.getLength();
+            Source source = new Source(tikaStream, tmp, size);
             ItemInfo itemInfo = context.get(ItemInfo.class);
             String itemPath = itemInfo.getPath();
 
@@ -381,16 +643,23 @@ public class OCRParser extends AbstractParser implements AutoCloseable {
 
                 if (output == null || !output.exists()) {
 
+                    String mediaType = metadata.get(StandardParser.INDEXER_CONTENT_TYPE);
+                    if (library) {
+                        OcrText text = new OcrText(xhtml);
+                        parseWithLibrary(text, source, mediaType, itemPath);
+                        storeOcrTextInDb(outFileName, text.stored.toString().trim(), outputBase);
+                        return;
+                    }
+
                     tmpOutput = new File(outputBase, "ocr-" + random.nextLong() + ".txt"); //$NON-NLS-1$ //$NON-NLS-2$
 
-                    String mediaType = metadata.get(StandardParser.INDEXER_CONTENT_TYPE);
                     if (mediaType.equals("application/pdf")) { //$NON-NLS-1$
                         parsePDF(xhtml, tmp, input, tmpOutput, itemPath);
 
                     } else if (nonStandardSupportedTypes.contains(MediaType.parse(mediaType))
                             || (mediaType.equals("image/bmp") && ImageUtil.isCompressedBMP(input))) {
                         parseNonStandard(xhtml, input, tmpOutput, mediaType, itemPath);
-                    
+
                     } else {
                         try {
                             if (mediaType.equals("image/tiff")) {
@@ -409,7 +678,7 @@ public class OCRParser extends AbstractParser implements AutoCloseable {
                             }
                         }
                     }
-                    
+
                     byte[] bytes;
                     if (tmpOutput.exists()) {
                         bytes = Files.readAllBytes(tmpOutput.toPath());
@@ -480,6 +749,258 @@ public class OCRParser extends AbstractParser implements AutoCloseable {
 
     }
 
+    // --- Library modes: no tesseract process, images and texts through memory ---------
+
+    /**
+     * Same as the processes path of {@link #parse}, with the Tesseract library:
+     * the images go to Tesseract through memory, the text comes back as a string.
+     */
+    private void parseWithLibrary(OcrText text, Source source, String mediaType, String itemPath)
+            throws IOException, SAXException, TikaException {
+
+        if (mediaType.equals("application/pdf")) {
+            parsePDF(text, source.getFile(), itemPath);
+
+        } else if (nonStandardSupportedTypes.contains(MediaType.parse(mediaType))
+                || (mediaType.equals("image/bmp") && source.isCompressedBMP())) {
+            parseNonStandard(text, source.getFile(), mediaType, itemPath);
+
+        } else {
+            try {
+                if (mediaType.equals("image/tiff")) {
+                    // tiff needs to be OCRed per page to avoid timeouts
+                    parseTiff(text, source.getFile(), itemPath);
+                } else {
+                    text.addPage(recognize(source.getImage(), itemPath), true);
+                }
+
+            } catch (TikaException e) {
+                if (e.toString().contains(TESSERACT_ERROR_MSG)) {
+                    // retry possible corrupted images converting them before OCR; the
+                    // stored text is the retry's, as tesseract overwrote the output file
+                    // with it in the processes mode (the pages already in the XHTML stay)
+                    text.stored.setLength(0);
+                    parseNonStandard(text, source.getFile(), mediaType, itemPath);
+                } else {
+                    throw e;
+                }
+            }
+        }
+    }
+
+    private void parseTiff(OcrText text, File input, String itemPath)
+            throws IOException, SAXException, TikaException {
+        ImageReader reader = null;
+        try (ImageInputStream iis = ImageIO.createImageInputStream(input)) {
+            reader = ImageIO.getImageReaders(iis).next();
+            reader.setInput(iis, false, true);
+            int numPages = reader.getNumImages(true);
+            // OCR tiff per page to avoid timeouts
+            for (int page = 0; page < numPages; page++) {
+                try {
+                    BufferedImage image = readTiffPage(reader, page);
+                    text.addPage(recognize(image, itemPath), outputBase != null);
+                } catch (IOException e) {
+                    // ignore and try next page
+                }
+            }
+
+        } finally {
+            if (reader != null)
+                reader.dispose();
+        }
+    }
+
+    private void parseNonStandard(OcrText text, File input, String mediaType, String itemPath)
+            throws IOException, SAXException, TikaException {
+        BufferedImage img = getNonStandardImage(input, mediaType);
+        if (img != null) {
+            text.addPage(recognize(img, itemPath), true);
+        }
+    }
+
+    private void parsePDF(OcrText text, File input, String itemPath)
+            throws IOException, SAXException, TikaException {
+        PDFToImage pdfConverter = new PDFToImage();
+        try {
+            pdfConverter.load(input);
+            for (int page = 0; page < pdfConverter.getNumPages(); page++) {
+                String pageText;
+                if (pdfConverter.isExternalConversion()) {
+                    // converted by another process, into a file
+                    File imageFile = null;
+                    try {
+                        imageFile = File.createTempFile("iped-ocr", "." + PDFToImage.EXT);
+                        boolean success = pdfConverter.convert(page, imageFile);
+                        if (!success || !imageFile.exists())
+                            continue;
+                        pageText = recognizePage(OcrImage.ofFile(imageFile), itemPath, page);
+                    } finally {
+                        if (imageFile != null)
+                            imageFile.delete();
+                    }
+                } else {
+                    BufferedImage image = pdfConverter.render(page);
+                    if (image == null)
+                        continue;
+                    pageText = recognizePage(OcrImage.ofImage(image), itemPath, page);
+                }
+                if (pageText != null) {
+                    text.addPage(pageText, outputBase != null);
+                }
+            }
+        } finally {
+            pdfConverter.close();
+        }
+    }
+
+    /**
+     * Same as {@link #parsePage}: a Tesseract error on a page is logged and the
+     * page skipped.
+     *
+     * @return the text, or null if the page was skipped
+     */
+    private String recognizePage(OcrImage image, String itemPath, int page) throws IOException, TikaException {
+        try {
+            return recognize(image, itemPath);
+        } catch (TikaException e) {
+            if (e.toString().contains(TESSERACT_ERROR_MSG)) {
+                LOGGER.warn("Skipping OCR of page " + (page + 1) + " of " + itemPath + ": " + e.getMessage());
+                return null;
+            } else {
+                throw e;
+            }
+        }
+    }
+
+    private String recognize(BufferedImage image, String itemPath) throws IOException, TikaException {
+        return recognize(OcrImage.ofImage(image), itemPath);
+    }
+
+    /**
+     * Recognizes an image with the Tesseract library, in the configured mode.
+     *
+     * @param image
+     *            the image, null if it could not be encoded (a Tesseract error, as a
+     *            file tesseract can't read)
+     * @return the text, as Tesseract writes it to its text output
+     * @throws TikaException
+     *             if Tesseract could not read or recognize the image (the message
+     *             has {@link #TESSERACT_ERROR_MSG}), or if the thread was interrupted
+     */
+    private String recognize(OcrImage image, String itemPath) throws IOException, TikaException {
+        if (image == null) {
+            throw new TikaException(TESSERACT_ERROR_MSG + "(image could not be encoded)");
+        }
+        Result result;
+        try {
+            if (getLibraryMode() == Mode.HELPERS) {
+                try {
+                    result = TesseractHelper.recognize(image, getDataPath(), LANGUAGE, getPageSegMode(), 0, itemPath);
+                } catch (HelperUnavailableException e) {
+                    // nothing was read from the image: the next images go to tesseract
+                    // processes if helpers are not available anymore
+                    if (!TesseractHelper.isAvailable() && helpersLost.compareAndSet(false, true)) {
+                        LOGGER.error("Tesseract helpers not available anymore, tesseract processes used instead");
+                        effectiveMode = Mode.PROCESSES;
+                    }
+                    throw new TikaException(TESSERACT_ERROR_MSG + "(no Tesseract helper: " + e.getMessage() + ")", e);
+                }
+            } else {
+                result = recognizeInProcess(image);
+            }
+        } catch (TimeoutException e) {
+            // the helper was killed, as the thread was interrupted (e.g. parsing timeout)
+            // or after the last resort limit
+            if (Thread.currentThread().isInterrupted()) {
+                throw new TikaException(this.getClass().getSimpleName() + " interrupted", e);
+            }
+            throw new TikaException(TESSERACT_ERROR_MSG + "(" + e.getMessage() + ")", e);
+        } catch (OcrImage.SourceException e) {
+            throw (IOException) e.getCause();
+        } catch (IOException e) {
+            if (Thread.currentThread().isInterrupted()) {
+                throw new TikaException(this.getClass().getSimpleName() + " interrupted", e);
+            }
+            // e.g. a language without traineddata: tesseract exits with an error
+            throw new TikaException(TESSERACT_ERROR_MSG + "(" + e.getMessage() + ")", e);
+        }
+        switch (result.getStatus()) {
+            case OK:
+                return result.getText();
+            case UNREADABLE:
+                throw new TikaException(TESSERACT_ERROR_MSG + "(image not read by Leptonica)");
+            case FAILED:
+                throw new TikaException(TESSERACT_ERROR_MSG + "(recognition failed)");
+            default:
+                // cancelled: the thread was interrupted
+                throw new TikaException(this.getClass().getSimpleName() + " interrupted");
+        }
+    }
+
+    private Result recognizeInProcess(OcrImage image) throws IOException {
+        TesseractLibrary library = TesseractLibrary.get(getWindowsDir());
+        if (library == null) {
+            throw new IOException("Tesseract library not loaded: " + TesseractLibrary.getLoadError());
+        }
+        Engine engine = TesseractEngines.acquire(library, getDataPath(), LANGUAGE, getPageSegMode());
+        try (Arena arena = Arena.ofConfined()) {
+            if (image.getFile() != null) {
+                return engine.recognizeFile(image.getFile().getAbsolutePath(), 0);
+            }
+            MemorySegment data = image.toNative(arena);
+            if (data == null) {
+                return new Result(TesseractLibrary.Status.UNREADABLE, null);
+            }
+            if (image.getWidth() > 0) {
+                return engine.recognizeRaw(data, image.getWidth(), image.getHeight(), image.getBytesPerPixel(), 0);
+            }
+            return engine.recognizeEncoded(data, 0);
+        } finally {
+            TesseractEngines.release(engine);
+        }
+    }
+
+    // --- Images IPED reads itself before OCR, for both paths --------------------------
+
+    private BufferedImage readTiffPage(ImageReader reader, int page) throws IOException {
+        ImageReadParam params = reader.getDefaultReadParam();
+        int w0 = reader.getWidth(page);
+        int h0 = reader.getHeight(page);
+
+        int sampling = ImageUtil.getSamplingFactor(w0, h0, MAX_CONV_IMAGE_SIZE * 2);
+        int w1 = (int) Math.ceil((float) w0 / sampling);
+        int h1 = (int) Math.ceil((float) h0 / sampling);
+
+        BufferedImage image = reader.getImageTypes(page).next().createBufferedImage(w1, h1);
+        params.setDestination(image);
+        params.setSourceSubsampling(sampling, sampling, 0, 0);
+        try {
+            reader.read(page, params);
+        } catch (IOException e) {
+        }
+
+        if (image.getWidth() > MAX_CONV_IMAGE_SIZE || image.getHeight() > MAX_CONV_IMAGE_SIZE)
+            image = ImageUtil.resizeImage(image, MAX_CONV_IMAGE_SIZE, MAX_CONV_IMAGE_SIZE, BufferedImage.TYPE_3BYTE_BGR);
+        return image;
+    }
+
+    private BufferedImage getNonStandardImage(File input, String mediaType) throws IOException {
+        BufferedImage img = ImageUtil.getSubSampledImage(input, MAX_CONV_IMAGE_SIZE * 2, mediaType);
+        if (img == null) {
+            try (ExternalImageConverter converter = new ExternalImageConverter()) {
+                img = converter.getImage(input, MAX_CONV_IMAGE_SIZE, true, input.length());
+            }
+        }
+        if (img != null) {
+            if (img.getWidth() > MAX_CONV_IMAGE_SIZE || img.getHeight() > MAX_CONV_IMAGE_SIZE)
+                img = ImageUtil.resizeImage(img, MAX_CONV_IMAGE_SIZE, MAX_CONV_IMAGE_SIZE, BufferedImage.TYPE_3BYTE_BGR);
+        }
+        return img;
+    }
+
+    // --- Processes mode: a tesseract process per image ---------------------------------
+
     private void parseTiff(XHTMLContentHandler xhtml, TemporaryResources tmp, File input, File output, String itemPath)
             throws IOException, SAXException, TikaException {
 
@@ -492,25 +1013,7 @@ public class OCRParser extends AbstractParser implements AutoCloseable {
             for (int page = 0; page < numPages; page++) {
                 File imageFile = null;
                 try {
-                    ImageReadParam params = reader.getDefaultReadParam();
-                    int w0 = reader.getWidth(page);
-                    int h0 = reader.getHeight(page);
-                    
-                    int sampling = ImageUtil.getSamplingFactor(w0, h0, MAX_CONV_IMAGE_SIZE * 2);
-                    int w1 = (int) Math.ceil((float) w0 / sampling);
-                    int h1 = (int) Math.ceil((float) h0 / sampling);
-                    
-                    BufferedImage image = reader.getImageTypes(page).next().createBufferedImage(w1, h1);
-                    params.setDestination(image);
-                    params.setSourceSubsampling(sampling, sampling, 0, 0);
-                    try {
-                        reader.read(page, params);
-                    } catch (IOException e) {
-                    }
-
-                    if (image.getWidth() > MAX_CONV_IMAGE_SIZE || image.getHeight() > MAX_CONV_IMAGE_SIZE)
-                        image = ImageUtil.resizeImage(image, MAX_CONV_IMAGE_SIZE, MAX_CONV_IMAGE_SIZE, BufferedImage.TYPE_3BYTE_BGR);
-                    
+                    BufferedImage image = readTiffPage(reader, page);
                     imageFile = File.createTempFile("iped-ocr", "." + PDFToImage.EXT); //$NON-NLS-1$ //$NON-NLS-2$
                     ImageIO.write(image, PDFToImage.EXT, imageFile);
                     File imageText = new File(imageFile.getAbsolutePath() + ".txt"); //$NON-NLS-1$
@@ -538,21 +1041,12 @@ public class OCRParser extends AbstractParser implements AutoCloseable {
             throws IOException, SAXException, TikaException {
         File imageFile = null;
         try {
-            BufferedImage img = ImageUtil.getSubSampledImage(input, MAX_CONV_IMAGE_SIZE * 2, mediaType);
-            if (img == null) {
-                try (ExternalImageConverter converter = new ExternalImageConverter()) {
-                    img = converter.getImage(input, MAX_CONV_IMAGE_SIZE, true, input.length());
-                }
-            }
+            BufferedImage img = getNonStandardImage(input, mediaType);
             if (img != null) {
-
-                if (img.getWidth() > MAX_CONV_IMAGE_SIZE || img.getHeight() > MAX_CONV_IMAGE_SIZE)
-                    img = ImageUtil.resizeImage(img, MAX_CONV_IMAGE_SIZE, MAX_CONV_IMAGE_SIZE, BufferedImage.TYPE_3BYTE_BGR);
-                
                 imageFile = File.createTempFile("iped-ocr", "." + PDFToImage.EXT); //$NON-NLS-1$ //$NON-NLS-2$
                 ImageIO.write(img, PDFToImage.EXT, imageFile);
 
-                if (imageFile.exists()) 
+                if (imageFile.exists())
                     parse(xhtml, imageFile, output, itemPath);
             }
         } finally {
@@ -560,7 +1054,7 @@ public class OCRParser extends AbstractParser implements AutoCloseable {
                 imageFile.delete();
         }
     }
-    
+
     private void parsePDF(XHTMLContentHandler xhtml, TemporaryResources tmp, File input, File output, String itemPath)
             throws IOException, SAXException, TikaException {
 
@@ -670,7 +1164,7 @@ public class OCRParser extends AbstractParser implements AutoCloseable {
     }
 
     /**
-     * 
+     *
      * @param process
      *            process
      * @param stream
@@ -712,7 +1206,14 @@ public class OCRParser extends AbstractParser implements AutoCloseable {
     }
 
     private static List<String> extractVersion(InputStream is) throws IOException {
-        List<String> lines = IOUtils.readLines(is);
+        return extractInfo(IOUtils.readLines(is));
+    }
+
+    /**
+     * The version (first line, "tesseract 5.5.5") and the optional image libraries
+     * found in the other lines.
+     */
+    private static List<String> extractInfo(List<String> lines) {
         String version = lines.get(0).replace("tesseract", "").trim(); //$NON-NLS-1$ //$NON-NLS-2$
         if (version.startsWith("v")) {
             version = version.substring(1);

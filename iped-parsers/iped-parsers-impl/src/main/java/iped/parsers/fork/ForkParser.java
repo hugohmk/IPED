@@ -56,6 +56,12 @@ public class ForkParser extends AbstractParser {
     /** Serial version UID */
     private static final long serialVersionUID = -4962742892274663950L;
 
+    /**
+     * System property set to true in the external parsing processes (ForkServer),
+     * so parsers can tell they run isolated from IPED.
+     */
+    public static final String IN_FORK_SERVER_PROP = "iped.parsers.inForkServer";
+
     private static boolean enabled;
 
     private static String serverMaxHeapMB = "512M";

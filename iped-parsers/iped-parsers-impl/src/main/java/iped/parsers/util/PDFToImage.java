@@ -23,6 +23,7 @@ import java.awt.image.BufferedImage;
 import java.io.Closeable;
 import java.io.File;
 import java.io.IOException;
+import java.io.InterruptedIOException;
 import java.net.URL;
 
 import javax.imageio.ImageIO;
@@ -140,29 +141,63 @@ public class PDFToImage implements Closeable {
             iceDoc.dispose();
     }
 
+    /**
+     * Whether the pages are converted in another process, into image files (see
+     * {@link #convert(int, File)}), instead of {@link #render(int)}.
+     */
+    public boolean isExternalConversion() {
+        return externalConversion;
+    }
+
+    private BufferedImage renderPage(int page) throws IOException {
+        if (PDFLIB.equals(PDFBOX)) {
+            return pdfRenderer.renderImageWithDPI(page, RESOLUTION, ImageType.GRAY);
+
+        } else {
+            float scale = RESOLUTION / RESOLUTION_SCALE_RATIO;
+            // BufferedImage buffImage = (BufferedImage) iceDoc.getPageImage(page,
+            // GraphicsRenderingHints.SCREEN, Page.BOUNDARY_CROPBOX, rotation, scale);
+            PDimension pd = iceDoc.getPageDimension(page, rotation);
+            int w = (int) (pd.getWidth() * scale);
+            int h = (int) (pd.getHeight() * scale);
+            BufferedImage buffImage = new BufferedImage(w, h, IMAGETYPE);
+            Graphics2D g = buffImage.createGraphics();
+            try {
+                iceDoc.paintPage(page, g, GraphicsRenderingHints.PRINT, Page.BOUNDARY_CROPBOX, rotation, scale);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new InterruptedIOException(e.getMessage());
+            } finally {
+                g.dispose();
+            }
+            return buffImage;
+        }
+    }
+
+    /**
+     * Renders a page in this process, like {@link #convert(int, File)} does when
+     * the conversion is not external, without writing it to a file.
+     *
+     * @return the image of the page (8 bit gray), or null if it could not be
+     *         rendered (logged)
+     */
+    public BufferedImage render(int page) {
+        try {
+            return renderPage(page);
+        } catch (Exception e) {
+            LOGGER.warn("{} error creating image of page {} of {}: {}", Thread.currentThread().getName(), page,
+                    input.getAbsolutePath(), e.toString());
+            return null;
+        }
+    }
+
     public boolean convert(int page, File output) throws TikaException {
 
         boolean success = false;
         try {
             if (!externalConversion) {
-                if (PDFLIB.equals(PDFBOX)) {
-                    BufferedImage buffImage = null;
-                    buffImage = pdfRenderer.renderImageWithDPI(page, RESOLUTION, ImageType.GRAY);
-                    success = ImageIO.write(buffImage, EXT, output);
-
-                } else {
-                    float scale = RESOLUTION / RESOLUTION_SCALE_RATIO;
-                    // BufferedImage buffImage = (BufferedImage) iceDoc.getPageImage(page,
-                    // GraphicsRenderingHints.SCREEN, Page.BOUNDARY_CROPBOX, rotation, scale);
-                    PDimension pd = iceDoc.getPageDimension(page, rotation);
-                    int w = (int) (pd.getWidth() * scale);
-                    int h = (int) (pd.getHeight() * scale);
-                    BufferedImage buffImage = new BufferedImage(w, h, IMAGETYPE);
-                    Graphics2D g = buffImage.createGraphics();
-                    iceDoc.paintPage(page, g, GraphicsRenderingHints.PRINT, Page.BOUNDARY_CROPBOX, rotation, scale);
-                    g.dispose();
-                    success = ImageIO.write(buffImage, EXT, output);
-                }
+                BufferedImage buffImage = renderPage(page);
+                success = ImageIO.write(buffImage, EXT, output);
                 if (!success)
                     throw new IOException("Error: no writer found for image format '" + EXT + "'"); //$NON-NLS-1$ //$NON-NLS-2$
 

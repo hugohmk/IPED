@@ -82,6 +82,7 @@ class ForkServer implements Runnable {
         // values of system properties encoded by ForkParser if the command line
         // would change them
         ChildProcessArgs.decodeAllSystemProperties();
+        System.setProperty(ForkParser.IN_FORK_SERVER_PROP, "true");
 
         long serverPulseMillis = Long.parseLong(args[0]);
         long serverParseTimeoutMillis = Long.parseLong(args[1]);
