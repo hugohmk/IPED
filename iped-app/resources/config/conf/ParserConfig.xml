@@ -19,6 +19,15 @@
 
 <properties>
 
+    <detectors>
+        <!-- All the detectors, but the Ogg one of vorbis-java-tika, which copies
+             items that are not files, e.g. in disk images, to temporary files:
+             iped.parsers.video.OggDetector replaces it -->
+        <detector class="org.apache.tika.detect.DefaultDetector">
+            <detector-exclude class="org.gagravarr.tika.OggDetector"/>
+        </detector>
+    </detectors>
+
     <parsers>
         <parser class="iped.parsers.external.CompositeExternalParser"></parser>
 
@@ -101,7 +110,7 @@
         <parser class="org.apache.tika.parser.microsoft.xml.SpreadsheetMLParser"></parser>
         <parser class="org.apache.tika.parser.mif.MIFParser"></parser>
         <parser class="org.apache.tika.parser.mp3.Mp3Parser"></parser>
-        <parser class="org.apache.tika.parser.mp4.MP4Parser"></parser>
+        <parser class="iped.parsers.video.MP4Parser"></parser>
         <!-- we use strings parser instead of these scientific data parsers
         <parser class="org.apache.tika.parser.hdf.HDFParser"></parser>
         <parser class="org.apache.tika.parser.netcdf.NetCDFParser"></parser>-->
