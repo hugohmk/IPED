@@ -1,5 +1,6 @@
 package iped.parsers.ocr;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assume.assumeTrue;
 
@@ -8,11 +9,14 @@ import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.sql.SQLException;
+import java.util.Arrays;
+import java.util.Collection;
 import java.util.List;
 import java.util.Properties;
 
 import org.apache.commons.io.FileUtils;
 import org.apache.commons.lang3.SystemUtils;
+import org.apache.pdfbox.cos.COSName;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.PDPageContentStream;
@@ -23,10 +27,14 @@ import org.apache.tika.metadata.Metadata;
 import org.apache.tika.parser.ParseContext;
 import org.apache.tika.sax.BodyContentHandler;
 import org.junit.AfterClass;
+import org.junit.Before;
 import org.junit.BeforeClass;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TestName;
+import org.junit.runner.RunWith;
+import org.junit.runners.Parameterized;
+import org.junit.runners.Parameterized.Parameters;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.xml.sax.ContentHandler;
@@ -39,6 +47,11 @@ import iped.parsers.util.PDFToImage;
 import iped.parsers.util.TestTools;
 import iped.utils.ExternalImageConverter;
 
+/**
+ * The same tests in each mode Tesseract can run in: the library in helper
+ * processes or in this process, or a tesseract process per image.
+ */
+@RunWith(Parameterized.class)
 public class OCRParserTest {
     private static String OCR_OUTPUT_FOLDER_NAME = "ocr_output";
     private static Logger LOGGER = LoggerFactory.getLogger(OCRParser.class);
@@ -46,6 +59,39 @@ public class OCRParserTest {
 
     @Rule
     public TestName testName = new TestName();
+
+    @Parameters(name = "{0}")
+    public static Collection<Object[]> modes() {
+        return Arrays.asList(new Object[][] { { OCRParser.Mode.HELPERS }, { OCRParser.Mode.INPROCESS },
+                { OCRParser.Mode.PROCESSES } });
+    }
+
+    private final OCRParser.Mode mode;
+
+    public OCRParserTest(OCRParser.Mode mode) {
+        this.mode = mode;
+    }
+
+    @Before
+    public void setMode() throws IOException {
+        System.setProperty(OCRParser.MODE_PROP, mode.name());
+        OCRParser.resetForTests();
+        // set by testOCRParserPDF and testOCRParserPDFRenderedInHelpers, which
+        // run once per mode
+        System.clearProperty(PDFToImage.PDFLIB_PROP);
+        System.clearProperty(PDFToImage.EXTERNAL_CONV_PROP);
+        // results of a previous mode would be read from the db instead of OCRing
+        FileUtils.deleteDirectory(new File(OCR_OUTPUT_FOLDER_NAME));
+    }
+
+    /** Checks the parser runs Tesseract in the mode of the test, not in a fallback. */
+    private void assertMode(OCRParser parser) {
+        if (mode != OCRParser.Mode.PROCESSES) {
+            assumeTrue("Tesseract 5 library not available", TesseractLibrary.get(
+                    SystemUtils.IS_OS_WINDOWS ? new File(TestTools.dir("tesseract")) : null) != null);
+        }
+        assertEquals(mode, OCRParser.getEffectiveMode());
+    }
 
     @BeforeClass
     public static void setUpTool() throws IOException {
@@ -72,6 +118,8 @@ public class OCRParserTest {
     @AfterClass
     public static void tearDownTool() throws IOException {
         try {
+            TesseractHelper.shutdown();
+            OCRParser.resetForTests();
             FileUtils.deleteDirectory(new File(OCR_OUTPUT_FOLDER_NAME));
         } finally {
             System.setProperties(savedProperties);
@@ -94,6 +142,7 @@ public class OCRParserTest {
         try (OCRParser parser = new OCRParser();
             InputStream stream = this.getClass().getResourceAsStream("/test-files/test_OCR.png")) {
             assumeTrue(parser.isEnabled());
+            assertMode(parser);
 
             parser.parse(stream, handler, metadata, context);
             hts = handler.toString();
@@ -106,6 +155,38 @@ public class OCRParserTest {
             assertTrue(hts.contains("2:51 PM"));
             assertTrue(hts.toLowerCase().contains("boa sorte galera"));
 
+        } catch (Throwable e) {
+            System.out.println(hts);
+            throw e;
+        }
+    }
+
+    /**
+     * Without item hash (e.g. triage with OCR enabled), the first images were
+     * OCRed before the db created the text folder, into which tesseract writes its
+     * output in the processes mode: their text was lost.
+     */
+    @Test
+    public void testOCRParserWithoutHash() throws IOException, SAXException, TikaException, SQLException {
+        File outputFolder = new File(OCR_OUTPUT_FOLDER_NAME, "no_hash_" + mode);
+        FileUtils.deleteDirectory(outputFolder);
+        Metadata metadata = new Metadata();
+        ContentHandler handler = new BodyContentHandler();
+        ParseContext context = new ParseContext();
+        context.set(ItemInfo.class, new ItemInfo(0, null, null, null, testName.getMethodName(), false));
+        metadata.add(StandardParser.INDEXER_CONTENT_TYPE, "image/png");
+        context.set(OCROutputFolder.class, new OCROutputFolder(outputFolder));
+        System.setProperty(OCRParser.LANGUAGE_PROP, "por");
+
+        String hts = "";
+        try (OCRParser parser = new OCRParser();
+                InputStream stream = this.getClass().getResourceAsStream("/test-files/test_OCR.png")) {
+            assumeTrue(parser.isEnabled());
+            assertMode(parser);
+
+            parser.parse(stream, handler, metadata, context);
+            hts = handler.toString();
+            assertTrue(hts.contains("Oi, tudo bem?"));
         } catch (Throwable e) {
             System.out.println(hts);
             throw e;
@@ -126,6 +207,7 @@ public class OCRParserTest {
         try (OCRParser parser = new OCRParser();
             InputStream stream = this.getClass().getResourceAsStream("/test-files/test_OCR.pdf")) {
             assumeTrue(parser.isEnabled());
+            assertMode(parser);
             
             parser.parse(stream, handler, metadata, context);
             hts = handler.toString();
@@ -155,6 +237,60 @@ public class OCRParserTest {
         // System.setProperty(PDFToImage.EXTERNAL_CONV_PROP, "true");
         // FileUtils.deleteDirectory(new File(OCR_OUTPUT_FOLDER_NAME));
         // assertPDFParsing();
+    }
+
+    /**
+     * Pages converted out of this process: by the helpers that recognize them. The
+     * other modes start a process per page, which needs the jars of a release.
+     */
+    @Test
+    public void testOCRParserPDFRenderedInHelpers() throws IOException, SAXException, TikaException, SQLException {
+        assumeTrue(mode == OCRParser.Mode.HELPERS);
+        System.setProperty(PDFToImage.EXTERNAL_CONV_PROP, "true");
+        assertPDFParsing();
+        System.setProperty(PDFToImage.PDFLIB_PROP, "icepdf");
+        FileUtils.deleteDirectory(new File(OCR_OUTPUT_FOLDER_NAME));
+        assertPDFParsing();
+    }
+
+    /**
+     * A page tree announcing a million pages for the one it has: a helper fails at
+     * once on each missing page, the rest of the PDF is skipped after a few.
+     */
+    @Test(timeout = 120000)
+    public void testOCRParserPDFPageCountTooHigh() throws IOException, SAXException, TikaException, SQLException {
+        assumeTrue(mode == OCRParser.Mode.HELPERS);
+        System.setProperty(PDFToImage.EXTERNAL_CONV_PROP, "true");
+        System.setProperty(PDFToImage.PDFLIB_PROP, "icepdf");
+        File pdf = File.createTempFile("iped-ocr-page-count", ".pdf");
+        try (PDDocument doc = new PDDocument()) {
+            addTextPage(doc, PDRectangle.LETTER, "ONLY PAGE TEXT");
+            doc.getPages().getCOSObject().setInt(COSName.COUNT, 1000000);
+            doc.save(pdf);
+        }
+        // generated pdf is smaller than the default ocr.minFileSize
+        System.setProperty(OCRParser.MIN_SIZE_PROP, "0");
+        Metadata metadata = new Metadata();
+        ContentHandler handler = new BodyContentHandler();
+        ParseContext context = new ParseContext();
+        context.set(ItemInfo.class,
+                new ItemInfo(0, testName.getMethodName(), null, null, testName.getMethodName(), false));
+        metadata.add(StandardParser.INDEXER_CONTENT_TYPE, "application/pdf");
+        context.set(OCROutputFolder.class, new OCROutputFolder(new File(OCR_OUTPUT_FOLDER_NAME)));
+        System.setProperty(OCRParser.LANGUAGE_PROP, "eng");
+        try (OCRParser parser = new OCRParser(); InputStream stream = new FileInputStream(pdf)) {
+            assumeTrue(parser.isEnabled());
+            assertMode(parser);
+            long start = System.nanoTime();
+            parser.parse(stream, handler, metadata, context);
+            long millis = (System.nanoTime() - start) / 1000000;
+            assertTrue(handler.toString(), handler.toString().contains("ONLY PAGE TEXT"));
+            // trying the million pages takes minutes
+            assertTrue("took " + millis + " ms", millis < 30000);
+        } finally {
+            System.clearProperty(OCRParser.MIN_SIZE_PROP);
+            pdf.delete();
+        }
     }
 
     private static void addTextPage(PDDocument doc, PDRectangle size, String text) throws IOException {
@@ -197,6 +333,7 @@ public class OCRParserTest {
         try (OCRParser parser = new OCRParser();
             InputStream stream = new FileInputStream(pdf)) {
             assumeTrue(parser.isEnabled());
+            assertMode(parser);
 
             parser.parse(stream, handler, metadata, context);
             hts = handler.toString();
@@ -230,6 +367,7 @@ public class OCRParserTest {
         try (OCRParser parser = new OCRParser();
             InputStream stream = this.getClass().getResourceAsStream("/test-files/test_OCR.tiff")) {
             assumeTrue(parser.isEnabled());
+            assertMode(parser);
 
             parser.parse(stream, handler, metadata, context);
             hts = handler.toString();
@@ -274,6 +412,7 @@ public class OCRParserTest {
         try (OCRParser parser = new OCRParser();
             InputStream stream = this.getClass().getResourceAsStream("/test-files/test_OCR.psd")) {
             assumeTrue(parser.isEnabled());
+            assertMode(parser);
 
             setUpImageMagick();
             String magickDir = System.getProperty(ExternalImageConverter.winToolPathPrefixProp, "");
@@ -307,6 +446,7 @@ public class OCRParserTest {
         try (OCRParser parser = new OCRParser();
             InputStream stream = this.getClass().getResourceAsStream("/test-files/test_OCR.svg")) {
             assumeTrue(parser.isEnabled());
+            assertMode(parser);
 
             setUpImageMagick();
             String magickDir = System.getProperty(ExternalImageConverter.winToolPathPrefixProp, "");

@@ -40,6 +40,10 @@ Tesseract OCR
 - Site: https://github.com/tesseract-ocr/tesseract
 - License: Apache License, Version 2.0
 
+Leptonica (used by Tesseract, with giflib, libjpeg-turbo, libpng, libtiff, zlib, libwebp, OpenJPEG and liblzma)
+- Site: https://github.com/DanBloomberg/leptonica
+- License: BSD 2-Clause; the licenses of the image libraries are in tools/tesseract/licenses
+
 Apache Log4j2
 - Site: https://logging.apache.org/log4j/2.x/
 - License: Apache License, Version 2.0

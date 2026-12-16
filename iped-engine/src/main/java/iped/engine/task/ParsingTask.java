@@ -854,6 +854,19 @@ public class ParsingTask extends ThumbTask implements EmbeddedDocumentExtractor 
         boolean enabled = ocrConfig.isOCREnabled();
         System.setProperty(OCRParser.ENABLE_PROP, Boolean.toString(enabled));
         if (enabled) {
+            if (ocrConfig.getTesseractMode() != null) {
+                System.setProperty(OCRParser.MODE_PROP, ocrConfig.getTesseractMode());
+            }
+            // a processing thread OCRs an image at a time
+            int helpers = ocrConfig.getTesseractHelpers();
+            ConfigurationManager configurationManager = ConfigurationManager.get();
+            LocalConfig localConfig = configurationManager != null
+                    ? configurationManager.findObject(LocalConfig.class)
+                    : null;
+            if (helpers <= 0 && localConfig != null) {
+                helpers = localConfig.getNumThreads();
+            }
+            System.setProperty(OCRParser.HELPERS_PROP, Integer.toString(Math.max(0, helpers)));
             System.setProperty(OCRParser.LANGUAGE_PROP, ocrConfig.getOcrLanguage());
             System.setProperty(OCRParser.SKIP_KNOWN_FILES_PROP, String.valueOf(ocrConfig.isSkipKnownFiles()));
             System.setProperty(OCRParser.MIN_SIZE_PROP, String.valueOf(ocrConfig.getMinFileSize2OCR()));

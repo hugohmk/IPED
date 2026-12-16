@@ -23,6 +23,7 @@ import java.awt.image.BufferedImage;
 import java.io.Closeable;
 import java.io.File;
 import java.io.IOException;
+import java.io.InterruptedIOException;
 import java.net.URL;
 
 import javax.imageio.ImageIO;
@@ -140,29 +141,99 @@ public class PDFToImage implements Closeable {
             iceDoc.dispose();
     }
 
+    /**
+     * A converter that renders the pages in the calling process with the given
+     * library and resolution, whatever the system properties say: what the
+     * external conversion runs, in a process per page or in a Tesseract helper.
+     */
+    public static PDFToImage forRendering(String pdfLibrary, int resolution) {
+        PDFToImage converter = new PDFToImage();
+        converter.PDFLIB = pdfLibrary;
+        converter.RESOLUTION = resolution;
+        converter.externalConversion = false;
+        return converter;
+    }
+
+    /**
+     * Whether the pages are converted in another process, into image files (see
+     * {@link #convert(int, File)}), instead of {@link #render(int)}.
+     */
+    public boolean isExternalConversion() {
+        return externalConversion;
+    }
+
+    /** The library that renders the pages: pdfbox or icepdf. */
+    public String getPdfLibrary() {
+        return PDFLIB;
+    }
+
+    /** The resolution of the images of the pages, in dpi. */
+    public int getResolution() {
+        return RESOLUTION;
+    }
+
+    /** The most heap of a process that converts pages, e.g. "512M". */
+    public String getExternalConversionMaxMemory() {
+        return externalConvMaxMem;
+    }
+
+    /**
+     * Renders a page in this process, like {@link #render(int)}.
+     *
+     * @return the image of the page (8 bit gray)
+     * @throws IOException
+     *             if the page could not be rendered (the libraries may also throw
+     *             runtime exceptions)
+     */
+    public BufferedImage renderPage(int page) throws IOException {
+        if (PDFLIB.equals(PDFBOX)) {
+            return pdfRenderer.renderImageWithDPI(page, RESOLUTION, ImageType.GRAY);
+
+        } else {
+            float scale = RESOLUTION / RESOLUTION_SCALE_RATIO;
+            // BufferedImage buffImage = (BufferedImage) iceDoc.getPageImage(page,
+            // GraphicsRenderingHints.SCREEN, Page.BOUNDARY_CROPBOX, rotation, scale);
+            PDimension pd = iceDoc.getPageDimension(page, rotation);
+            int w = (int) (pd.getWidth() * scale);
+            int h = (int) (pd.getHeight() * scale);
+            BufferedImage buffImage = new BufferedImage(w, h, IMAGETYPE);
+            Graphics2D g = buffImage.createGraphics();
+            try {
+                iceDoc.paintPage(page, g, GraphicsRenderingHints.PRINT, Page.BOUNDARY_CROPBOX, rotation, scale);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new InterruptedIOException(e.getMessage());
+            } finally {
+                g.dispose();
+            }
+            return buffImage;
+        }
+    }
+
+    /**
+     * Renders a page in this process, like {@link #convert(int, File)} does when
+     * the conversion is not external, without writing it to a file.
+     *
+     * @return the image of the page (8 bit gray), or null if it could not be
+     *         rendered (logged)
+     */
+    public BufferedImage render(int page) {
+        try {
+            return renderPage(page);
+        } catch (Exception e) {
+            LOGGER.warn("{} error creating image of page {} of {}: {}", Thread.currentThread().getName(), page,
+                    input.getAbsolutePath(), e.toString());
+            return null;
+        }
+    }
+
     public boolean convert(int page, File output) throws TikaException {
 
         boolean success = false;
         try {
             if (!externalConversion) {
-                if (PDFLIB.equals(PDFBOX)) {
-                    BufferedImage buffImage = null;
-                    buffImage = pdfRenderer.renderImageWithDPI(page, RESOLUTION, ImageType.GRAY);
-                    success = ImageIO.write(buffImage, EXT, output);
-
-                } else {
-                    float scale = RESOLUTION / RESOLUTION_SCALE_RATIO;
-                    // BufferedImage buffImage = (BufferedImage) iceDoc.getPageImage(page,
-                    // GraphicsRenderingHints.SCREEN, Page.BOUNDARY_CROPBOX, rotation, scale);
-                    PDimension pd = iceDoc.getPageDimension(page, rotation);
-                    int w = (int) (pd.getWidth() * scale);
-                    int h = (int) (pd.getHeight() * scale);
-                    BufferedImage buffImage = new BufferedImage(w, h, IMAGETYPE);
-                    Graphics2D g = buffImage.createGraphics();
-                    iceDoc.paintPage(page, g, GraphicsRenderingHints.PRINT, Page.BOUNDARY_CROPBOX, rotation, scale);
-                    g.dispose();
-                    success = ImageIO.write(buffImage, EXT, output);
-                }
+                BufferedImage buffImage = renderPage(page);
+                success = ImageIO.write(buffImage, EXT, output);
                 if (!success)
                     throw new IOException("Error: no writer found for image format '" + EXT + "'"); //$NON-NLS-1$ //$NON-NLS-2$
 
@@ -172,7 +243,11 @@ public class PDFToImage implements Closeable {
                 String classpath = jarDir + "/*"; //$NON-NLS-1$
                 // paths the command line would change (e.g. a file name with characters out of
                 // the ANSI code page) are encoded, see main()
+                // A process per page: the optimizing compiler would not pay back its
+                // work, nor would parallel garbage collection (about half the CPU of a
+                // page, the same image)
                 String[] cmd = { JavaExecutable.getPath(), "-cp", classpath, "-Xmx" + externalConvMaxMem,
+                        "-XX:+UseSerialGC", "-XX:TieredStopAtLevel=1", "-XX:-UsePerfData",
                         this.getClass().getCanonicalName(), ChildProcessArgs.encodeArg(input.getAbsolutePath()),
                         ChildProcessArgs.encodeArg(output.getAbsolutePath()),
                         String.valueOf(page), PDFLIB, String.valueOf(RESOLUTION) };
@@ -215,10 +290,7 @@ public class PDFToImage implements Closeable {
         int page = Integer.parseInt(args[2]);
 
         boolean success = false;
-        PDFToImage pdfConverter = new PDFToImage();
-        pdfConverter.PDFLIB = args[3];
-        pdfConverter.RESOLUTION = Integer.parseInt(args[4]);
-        pdfConverter.externalConversion = false;
+        PDFToImage pdfConverter = forRendering(args[3], Integer.parseInt(args[4]));
         try {
             pdfConverter.load(input);
             success = pdfConverter.convert(page, output);

@@ -37,6 +37,7 @@ import org.xml.sax.ContentHandler;
 import org.xml.sax.SAXException;
 
 import iped.utils.ChildProcessArgs;
+import iped.utils.ImageUtil;
 
 class ForkServer implements Runnable {
 
@@ -82,6 +83,7 @@ class ForkServer implements Runnable {
         // values of system properties encoded by ForkParser if the command line
         // would change them
         ChildProcessArgs.decodeAllSystemProperties();
+        System.setProperty(ForkParser.IN_FORK_SERVER_PROP, "true");
 
         long serverPulseMillis = Long.parseLong(args[0]);
         long serverParseTimeoutMillis = Long.parseLong(args[1]);
@@ -93,6 +95,16 @@ class ForkServer implements Runnable {
                 serverWaitTimeoutMillis);
         System.setIn(new ByteArrayInputStream(new byte[0]));
         System.setOut(System.err);
+
+        // The ImageIO readers in the order of the processing JVM, where ImageThumbTask
+        // sets it. Otherwise the order of readers of the same format is arbitrary here,
+        // changed by unrelated code run before the first image (a BMP read by
+        // TwelveMonkeys or jai-imageio, with other metadata)
+        try {
+            ImageUtil.updateImageIOPluginsPriority();
+        } catch (Throwable t) {
+            t.printStackTrace();
+        }
 
         Thread watchdog = new Thread(server, "Tika Watchdog");
         watchdog.setDaemon(true);

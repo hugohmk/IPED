@@ -4,7 +4,9 @@ import java.io.IOException;
 import java.nio.file.DirectoryStream;
 import java.nio.file.DirectoryStream.Filter;
 import java.nio.file.Path;
+import java.util.Locale;
 
+import iped.parsers.ocr.OCRParser;
 import iped.utils.UTF8Properties;
 
 public class OCRConfig extends AbstractPropertiesConfigurable {
@@ -27,6 +29,8 @@ public class OCRConfig extends AbstractPropertiesConfigurable {
     private int maxPdfTextSize2OCR;
     private String processNonStandard;
     private int maxConvImageSize;
+    private String tesseractMode;
+    private int tesseractHelpers;
 
     public static final DirectoryStream.Filter<Path> filter = new Filter<Path>() {
         @Override
@@ -96,6 +100,15 @@ public class OCRConfig extends AbstractPropertiesConfigurable {
         }
 
         maxConvImageSize = properties.getIntProperty("maxConvImageSize", maxConvImageSize);
+
+        value = properties.getProperty("tesseractMode");
+        if (value != null && !value.trim().isEmpty()) {
+            // checked now: an invalid mode stops the processing at its start
+            tesseractMode = OCRParser.Mode.parse(value).name().toLowerCase(Locale.ROOT);
+        }
+
+        // "default": as many as processing threads, set by ParsingTask
+        tesseractHelpers = properties.getIntProperty("tesseractHelpers", tesseractHelpers, "default");
     }
 
     public Boolean isOCREnabled() {
@@ -148,6 +161,22 @@ public class OCRConfig extends AbstractPropertiesConfigurable {
 
     public int getMaxConvImageSize() {
         return maxConvImageSize;
+    }
+
+    /**
+     * How Tesseract is run: helpers, inprocess or processes, see
+     * {@link OCRParser.Mode}. Null if not configured (helpers).
+     */
+    public String getTesseractMode() {
+        return tesseractMode;
+    }
+
+    /**
+     * Most Tesseract helper processes at once, 0 for the default (as many as
+     * processing threads).
+     */
+    public int getTesseractHelpers() {
+        return tesseractHelpers;
     }
 
 }
