@@ -651,6 +651,12 @@ public class OCRParser extends AbstractParser implements AutoCloseable {
                         return;
                     }
 
+                    // tesseract writes its text there: without item hashes (e.g. triage with
+                    // OCR enabled) the db had not created the folder yet for the first images,
+                    // whose text was lost
+                    if (outputBase != null) {
+                        outputBase.mkdirs();
+                    }
                     tmpOutput = new File(outputBase, "ocr-" + random.nextLong() + ".txt"); //$NON-NLS-1$ //$NON-NLS-2$
 
                     if (mediaType.equals("application/pdf")) { //$NON-NLS-1$

@@ -158,6 +158,38 @@ public class OCRParserTest {
         }
     }
 
+    /**
+     * Without item hash (e.g. triage with OCR enabled), the first images were
+     * OCRed before the db created the text folder, into which tesseract writes its
+     * output in the processes mode: their text was lost.
+     */
+    @Test
+    public void testOCRParserWithoutHash() throws IOException, SAXException, TikaException, SQLException {
+        File outputFolder = new File(OCR_OUTPUT_FOLDER_NAME, "no_hash_" + mode);
+        FileUtils.deleteDirectory(outputFolder);
+        Metadata metadata = new Metadata();
+        ContentHandler handler = new BodyContentHandler();
+        ParseContext context = new ParseContext();
+        context.set(ItemInfo.class, new ItemInfo(0, null, null, null, testName.getMethodName(), false));
+        metadata.add(StandardParser.INDEXER_CONTENT_TYPE, "image/png");
+        context.set(OCROutputFolder.class, new OCROutputFolder(outputFolder));
+        System.setProperty(OCRParser.LANGUAGE_PROP, "por");
+
+        String hts = "";
+        try (OCRParser parser = new OCRParser();
+                InputStream stream = this.getClass().getResourceAsStream("/test-files/test_OCR.png")) {
+            assumeTrue(parser.isEnabled());
+            assertMode(parser);
+
+            parser.parse(stream, handler, metadata, context);
+            hts = handler.toString();
+            assertTrue(hts.contains("Oi, tudo bem?"));
+        } catch (Throwable e) {
+            System.out.println(hts);
+            throw e;
+        }
+    }
+
     private void assertPDFParsing() throws IOException, SAXException, TikaException, SQLException {
         Metadata metadata = new Metadata();
         ContentHandler handler = new BodyContentHandler();
