@@ -17,6 +17,8 @@ import java.nio.file.Files;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
+import javax.imageio.ImageIO;
+
 import org.apache.commons.io.FileUtils;
 import org.apache.commons.lang3.SystemUtils;
 import org.apache.pdfbox.pdmodel.PDDocument;
@@ -24,6 +26,8 @@ import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.PDPageContentStream;
 import org.apache.pdfbox.pdmodel.common.PDRectangle;
 import org.apache.pdfbox.pdmodel.font.PDType1Font;
+import org.apache.pdfbox.pdmodel.graphics.image.LosslessFactory;
+import org.apache.pdfbox.pdmodel.graphics.image.PDImageXObject;
 import org.junit.AfterClass;
 import org.junit.BeforeClass;
 import org.junit.Test;
@@ -239,20 +243,25 @@ public class TesseractHelperTest {
         File pdf = textPdf("FIRST PAGE TEXT", "SECOND PAGE TEXT");
         try {
             for (String library : new String[] { "icepdf", "pdfbox" }) {
-                PDFToImage local = PDFToImage.forRendering(library, 150);
-                local.load(pdf);
                 try (PdfSession session = TesseractHelper.openPdf(pdf, library, 150, "pdf")) {
                     assertEquals(2, session.getNumPages());
                     for (int page = 0; page < 2; page++) {
-                        String expected = inProcess(OcrImage.ofImage(local.renderPage(page)), "eng");
+                        // the PDF loaded for the page, as the helpers and the processes
+                        // converting pages do
+                        PDFToImage local = PDFToImage.forRendering(library, 150);
+                        String expected;
+                        try {
+                            local.load(pdf);
+                            expected = inProcess(OcrImage.ofImage(local.renderPage(page)), "eng");
+                        } finally {
+                            local.close();
+                        }
                         Result result = session.recognizePage(page, dataPath, "eng", 1, 0);
                         assertEquals(Status.OK, result.getStatus());
                         assertEquals(library + " page " + page, expected, result.getText());
                         assertTrue(result.getText(),
                                 result.getText().contains(page == 0 ? "FIRST PAGE TEXT" : "SECOND PAGE TEXT"));
                     }
-                } finally {
-                    local.close();
                 }
             }
         } finally {
@@ -306,6 +315,46 @@ public class TesseractHelperTest {
             assertEquals(Status.OK, result.getStatus());
             assertTrue(result.getText(), result.getText().contains("SECOND PAGE TEXT"));
         } finally {
+            pdf.delete();
+        }
+    }
+
+    @Test
+    public void testPdfPageOutOfMemoryRetriedInNewHelper() throws Exception {
+        // page 1: empty, 60x60 in, 81 MB at 150 dpi, more than the heap of these
+        // helpers; page 2: an image (text drawn with fonts would need more heap)
+        File pdf = File.createTempFile("iped-helper-test", ".pdf");
+        try (PDDocument doc = new PDDocument()) {
+            doc.addPage(new PDPage(new PDRectangle(4320, 4320)));
+            PDPage page = new PDPage(PDRectangle.LETTER);
+            doc.addPage(page);
+            BufferedImage image = ImageIO.read(new ByteArrayInputStream(resource("test_OCR.png")));
+            PDImageXObject xobject = LosslessFactory.createFromImage(doc, image);
+            try (PDPageContentStream cs = new PDPageContentStream(doc, page)) {
+                cs.drawImage(xobject, 20, 300, image.getWidth() / 2f, image.getHeight() / 2f);
+            }
+            doc.save(pdf);
+        }
+        TesseractHelper.shutdown();
+        System.setProperty(PDFToImage.EXTERNAL_CONV_PROP, "true");
+        System.setProperty(PDFToImage.EXTERNAL_CONV_MAXMEM_PROP, "64M");
+        try (PdfSession session = TesseractHelper.openPdf(pdf, "icepdf", 150, "big page")) {
+            long started = TesseractHelper.getStartedCount();
+            try {
+                session.recognizePage(0, dataPath, "eng", 1, 0);
+                fail("rendered");
+            } catch (PdfException e) {
+                assertTrue(e.getMessage(), e.getMessage().startsWith(OutOfMemoryError.class.getName()));
+            }
+            // tried again in a new helper, which ran out of memory too
+            assertEquals(started + 1, TesseractHelper.getStartedCount());
+            Result result = session.recognizePage(1, dataPath, "por", 1, 0);
+            assertEquals(Status.OK, result.getStatus());
+            assertTrue(result.getText(), result.getText().contains("tudo bem"));
+        } finally {
+            System.clearProperty(PDFToImage.EXTERNAL_CONV_PROP);
+            System.clearProperty(PDFToImage.EXTERNAL_CONV_MAXMEM_PROP);
+            TesseractHelper.shutdown();
             pdf.delete();
         }
     }

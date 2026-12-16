@@ -50,11 +50,13 @@ import iped.utils.ImageUtil;
  * bytes, ending with a length of 0;</li>
  * <li>CMD_PDF_OPEN: request number, path of a PDF, library rendering it (see
  * {@link PDFToImage}), resolution (dpi); answer: OK and the number of pages, or
- * NOT_RENDERED and the reason. The PDF stays open for the next commands, until
+ * NOT_RENDERED and the reason. The PDF is the one of the next commands, until
  * CMD_PDF_CLOSE or another CMD_PDF_OPEN;</li>
  * <li>CMD_PDF_PAGE: request number, tessdata folder, language, page segmentation
- * mode, timeout as CMD_OCR, page (from 0) of the PDF open; the page is rendered
- * and recognized; answer as CMD_OCR, or NOT_RENDERED and the reason;</li>
+ * mode, timeout as CMD_OCR, page (from 0) of the PDF open; the page is rendered,
+ * the PDF loaded for it as a process converting a page did (ICEpdf renders some
+ * pages otherwise after others of the same document), and recognized; answer as
+ * CMD_OCR, or NOT_RENDERED and the reason;</li>
  * <li>CMD_PDF_CLOSE: answer OK.</li>
  * </ul>
  * Before each request, a line with {@link #REQUEST_MARK} and its number is
@@ -153,11 +155,10 @@ public final class TesseractServer {
             Map<String, Engine> engines) throws IOException, InterruptedException {
         boolean tests = Boolean.getBoolean(TEST_PROP);
         // the PDF open, see CMD_PDF_OPEN
-        PDFToImage pdf = null;
+        PdfFile pdf = null;
         while (true) {
             int command = in.read();
             if (command == -1 || command == CMD_EXIT) {
-                closePdf(pdf);
                 return;
             }
             if (command == CMD_OCR) {
@@ -194,22 +195,26 @@ public final class TesseractServer {
                 String pdfLibrary = readString(in);
                 int resolution = in.readInt();
                 System.err.println(REQUEST_MARK + request);
-                closePdf(pdf);
-                pdf = null;
+                if (pdf != null) {
+                    pdf = null;
+                    giveHeapBack();
+                }
                 // ImageIO readers decode images of PDFs: in the order of IPED's process
                 ImageUtil.updateImageIOPluginsPriority();
                 PDFToImage opened = PDFToImage.forRendering(pdfLibrary, resolution);
                 try {
                     opened.load(new File(path));
-                    pdf = opened;
+                    int numPages = opened.getNumPages();
+                    pdf = new PdfFile(path, pdfLibrary, resolution);
                     out.writeByte(OK);
-                    out.writeInt(pdf.getNumPages());
+                    out.writeInt(numPages);
                 } catch (Throwable e) {
                     // any error of the libraries (e.g. out of memory, a class missing): the
                     // PDF can't be converted, as when a process converting a page fails
-                    closePdf(opened);
                     out.writeByte(NOT_RENDERED);
                     writeString(out, describe(e));
+                } finally {
+                    close(opened);
                 }
             } else if (command == CMD_PDF_PAGE) {
                 long request = in.readLong();
@@ -221,8 +226,8 @@ public final class TesseractServer {
                 System.err.println(REQUEST_MARK + request);
                 recognizePdfPage(out, library, engines, pdf, page, dataPath, language, pageSegMode, timeout);
             } else if (command == CMD_PDF_CLOSE) {
-                closePdf(pdf);
                 pdf = null;
+                giveHeapBack();
                 out.writeByte(OK);
             } else if (tests && command == CMD_TEST_CRASH) {
                 // an invalid memory access, like a bug in a native library
@@ -236,12 +241,25 @@ public final class TesseractServer {
         }
     }
 
+    /** A PDF open: what CMD_PDF_PAGE renders its pages with. */
+    private static final class PdfFile {
+        final String path;
+        final String library;
+        final int resolution;
+
+        PdfFile(String path, String library, int resolution) {
+            this.path = path;
+            this.library = library;
+            this.resolution = resolution;
+        }
+    }
+
     /**
      * Renders a page of the PDF open and recognizes it, as IPED does with the pages
-     * it renders itself (OCRParser).
+     * it renders itself (OCRParser). The PDF is loaded for the page only.
      */
     private static void recognizePdfPage(DataOutputStream out, TesseractLibrary library, Map<String, Engine> engines,
-            PDFToImage pdf, int page, String dataPath, String language, int pageSegMode, long timeout)
+            PdfFile pdf, int page, String dataPath, String language, int pageSegMode, long timeout)
             throws IOException {
         if (pdf == null) {
             out.writeByte(ERROR);
@@ -249,14 +267,18 @@ public final class TesseractServer {
             return;
         }
         BufferedImage image;
+        PDFToImage document = PDFToImage.forRendering(pdf.library, pdf.resolution);
         try {
-            image = pdf.renderPage(page);
+            document.load(new File(pdf.path));
+            image = document.renderPage(page);
         } catch (Throwable e) {
             // any error of the libraries: the page is not converted, as when a process
             // converting it fails
             out.writeByte(NOT_RENDERED);
             writeString(out, describe(e));
             return;
+        } finally {
+            close(document);
         }
         try (Arena arena = Arena.ofConfined()) {
             OcrImage ocrImage = OcrImage.ofImage(image);
@@ -279,22 +301,22 @@ public final class TesseractServer {
         }
     }
 
-    /** Heap size above which closing a PDF gives memory back. */
+    /** Heap size above which the end of a PDF gives memory back. */
     private static final long HEAP_TO_GIVE_BACK = 64L << 20;
 
-    /**
-     * Closes a PDF and gives the memory of its pages back to the system if the heap
-     * of the helper grew for them: a full collection shrinks it.
-     */
-    private static void closePdf(PDFToImage pdf) {
-        if (pdf == null) {
-            return;
-        }
+    private static void close(PDFToImage document) {
         try {
-            pdf.close();
-        } catch (Exception e) {
+            document.close();
+        } catch (Throwable e) {
             e.printStackTrace();
         }
+    }
+
+    /**
+     * Gives the memory of the pages of a PDF back to the system if the heap of the
+     * helper grew for them: a full collection shrinks it.
+     */
+    private static void giveHeapBack() {
         if (Runtime.getRuntime().totalMemory() > HEAP_TO_GIVE_BACK) {
             System.gc();
         }

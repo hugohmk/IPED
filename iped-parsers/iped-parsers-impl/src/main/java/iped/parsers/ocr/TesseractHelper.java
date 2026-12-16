@@ -348,10 +348,10 @@ public final class TesseractHelper {
 
     /**
      * A PDF open in a helper, which renders its pages and recognizes them, one
-     * after the other: the same helper keeps the document open for all of them.
-     * After a crash or a timeout, the next page goes to another helper, which opens
-     * the document again. Closing it closes the document, which the helper had
-     * open (e.g. a temporary file IPED deletes then), and frees the helper.
+     * after the other: the same helper serves all of them (it loads the document
+     * for each page, as a process converting a page did). After a crash or a
+     * timeout, the next page goes to another helper, which opens the document
+     * again. Closing it frees the helper.
      */
     static final class PdfSession implements AutoCloseable {
 
@@ -360,6 +360,8 @@ public final class TesseractHelper {
         private final int resolution;
         private final String itemPath;
         private TesseractHelper helper;
+        // the next helper opening the document is a new one, see recognizePage
+        private boolean freshHelper;
         private int numPages;
         // why the document could not be opened again after a crash: the next pages
         // are not tried, they could crash helpers too
@@ -376,9 +378,25 @@ public final class TesseractHelper {
             return numPages;
         }
 
-        /** Gets a helper and opens the document in it. */
+        /**
+         * Gets a helper and opens the document in it; in a new helper again if the
+         * helper ran out of memory, see {@link #recognizePage}.
+         */
         private void open() throws IOException, TimeoutException {
-            TesseractHelper opening = acquire();
+            try {
+                openOnce();
+            } catch (PdfException e) {
+                if (!isOutOfMemory(e)) {
+                    throw e;
+                }
+                freshHelper = true;
+                openOnce();
+            }
+        }
+
+        private void openOnce() throws IOException, TimeoutException {
+            TesseractHelper opening = acquire(freshHelper);
+            freshHelper = false;
             boolean reusable = false;
             long request = requestIds.incrementAndGet();
             opening.requestItems.put(request, itemPath);
@@ -403,7 +421,8 @@ public final class TesseractHelper {
                 helper = opening;
 
             } catch (PdfException e) {
-                reusable = true;
+                // a helper out of memory is not reused
+                reusable = !isOutOfMemory(e);
                 throw e;
 
             } catch (TimeoutException e) {
@@ -430,11 +449,27 @@ public final class TesseractHelper {
          *            the page, from 0
          * @return the result; a helper crash gives {@link Status#FAILED}
          * @throws PdfException
-         *             if the page could not be rendered, or the document opened again
-         *             in another helper
+         *             if the page could not be rendered (in a new helper again if the
+         *             helper ran out of memory), or the document opened again in
+         *             another helper
          */
         Result recognizePage(int page, String dataPath, String language, int pageSegMode, long timeoutMillis)
                 throws IOException, TimeoutException {
+            try {
+                return recognizePageOnce(page, dataPath, language, pageSegMode, timeoutMillis);
+            } catch (PdfException e) {
+                if (!isOutOfMemory(e) || helper != null) {
+                    throw e;
+                }
+                // The heap of a helper holds more than the page, unlike a process that
+                // converted only it: a new helper, with all its heap, renders the page
+                freshHelper = true;
+                return recognizePageOnce(page, dataPath, language, pageSegMode, timeoutMillis);
+            }
+        }
+
+        private Result recognizePageOnce(int page, String dataPath, String language, int pageSegMode,
+                long timeoutMillis) throws IOException, TimeoutException {
             if (helper == null) {
                 if (broken != null) {
                     throw new PdfException(broken);
@@ -471,8 +506,8 @@ public final class TesseractHelper {
                 return result;
 
             } catch (HelperErrorException | PdfException e) {
-                // the helper answered normally
-                reusable = true;
+                // the helper answered normally; one out of memory is not reused
+                reusable = !isOutOfMemory(e);
                 if (e instanceof PdfException) {
                     throw e;
                 }
@@ -563,6 +598,12 @@ public final class TesseractHelper {
             default:
                 throw new IOException("Invalid answer of Tesseract helper " + helper.id + ": " + status);
         }
+    }
+
+    /** Whether a helper could not open a PDF or render a page as it ran out of heap. */
+    private static boolean isOutOfMemory(IOException e) {
+        return e instanceof PdfException && e.getMessage() != null
+                && e.getMessage().startsWith(OutOfMemoryError.class.getName());
     }
 
     /** An error answer: the helper is still in step and can be reused. */
@@ -690,6 +731,17 @@ public final class TesseractHelper {
      *             if the calling thread was interrupted
      */
     private static TesseractHelper acquire() throws IOException, TimeoutException {
+        return acquire(false);
+    }
+
+    /**
+     * @param fresh
+     *            a helper started for the caller, an idle one ended to make room if
+     *            needed, instead of an idle one
+     * @throws TimeoutException
+     *             if the calling thread was interrupted
+     */
+    private static TesseractHelper acquire(boolean fresh) throws IOException, TimeoutException {
         synchronized (lock) {
             while (true) {
                 if (disabled) {
@@ -697,10 +749,13 @@ public final class TesseractHelper {
                 }
                 TesseractHelper helper;
                 while ((helper = idle.pollLast()) != null) {
-                    if (helper.process.isAlive()) {
+                    if (!fresh && helper.process.isAlive()) {
                         return helper;
                     }
                     helper.destroy();
+                    if (fresh) {
+                        break;
+                    }
                 }
                 if (all.size() + starting < maxHelpers) {
                     starting++;
@@ -831,7 +886,9 @@ public final class TesseractHelper {
         cmd.add("-XX:TieredStopAtLevel=1");
         cmd.add("-XX:ReservedCodeCacheSize=32m");
         cmd.add("-XX:-UsePerfData");
-        cmd.add("-Djava.awt.headless=true");
+        // Not headless, as the processes that converted pages were not: headless, Java
+        // 2D draws some text of PDFs otherwise (without the desktop's font settings),
+        // and OCR gives other text. Without a display Java is headless anyway
         // The standard output carries the protocol
         cmd.add("-XX:+DisplayVMOutputToStderr");
         cmd.add("-Xlog:disable");
