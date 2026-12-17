@@ -36,6 +36,7 @@ import iped.engine.config.ConfigurationManager;
 import iped.engine.config.FaceRecognitionConfig;
 import iped.engine.data.SimpleFilterNode;
 import iped.engine.task.index.IndexItem;
+import iped.engine.task.video.PlayerClient;
 import iped.io.IStreamSource;
 import iped.io.URLUtil;
 import iped.content.TikaManager;
@@ -57,6 +58,7 @@ import iped.viewers.MultiViewer;
 import iped.viewers.ReferencedFileViewer;
 import iped.viewers.SummaryViewer;
 import iped.viewers.TiffViewer;
+import iped.viewers.VideoViewer;
 import iped.viewers.api.AbstractViewer;
 import iped.viewers.api.MessageNavigator;
 import iped.viewers.components.HitsTable;
@@ -124,6 +126,10 @@ public class ViewerController {
         viewersRepository.addViewer(linkViewer);
         viewersRepository.addViewer(new IcePDFViewer());
         viewersRepository.addViewer(new TiffViewer());
+        if (PlayerClient.isAvailable()) {
+            // Before the one of audio: some types of audio are children of types of video
+            viewersRepository.addViewer(new VideoViewer(PlayerClient::new, ExternalFileOpen::open));
+        }
         viewersRepository.addViewer(new AudioViewer(new AttachmentSearcherImpl()));
         viewersRepository.addViewer(new ReferencedFileViewer(viewersRepository, new AttachmentSearcherImpl(), () -> {
             changeToViewer(metadataViewer);
@@ -448,7 +454,8 @@ public class ViewerController {
             if (viewer.equals(viewersRepository)) {
                 updateViewType();
                 if (viewer.isSupportedType(viewType, true)) {
-                    viewer.loadFile(viewFile, viewType, highlightTerms);
+                    viewer.loadFile(viewersRepository.needsOriginal(contentType) ? file : viewFile, viewType,
+                            highlightTerms);
                 } else {
                     viewer.loadFile(null);
                 }
@@ -465,7 +472,7 @@ public class ViewerController {
     private void updateViewType() {
         if (viewType != null)
             return;
-        if (!file.equals(viewFile)) {
+        if (!file.equals(viewFile) && !viewersRepository.needsOriginal(contentType)) {
             try {
                 try (TikaInputStream stream = TikaInputStream.get(viewFile.getSeekableInputStream())) {
                     viewType = TikaManager.getTika().detect(stream);
