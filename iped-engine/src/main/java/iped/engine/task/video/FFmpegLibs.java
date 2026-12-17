@@ -167,6 +167,26 @@ final class FFmpegLibs {
         return Holder.available;
     }
 
+    /**
+     * @return if there are libraries to be loaded, without loading them all, as they
+     *         are used by other processes.
+     */
+    static boolean isInstalled() {
+        if (getLibraryFolder() != null) {
+            return true;
+        }
+        if (IS_WINDOWS) {
+            return false;
+        }
+        // The first one, which is small, where the system finds it
+        try (Arena arena = Arena.ofConfined()) {
+            SymbolLookup.libraryLookup(libraryName(0), arena);
+            return true;
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+    }
+
     private static boolean load() {
         try {
             File folder = getLibraryFolder();
@@ -277,6 +297,31 @@ final class FFmpegLibs {
 
     static boolean isVerbose() {
         return verbose;
+    }
+
+    /**
+     * Prints a message to the standard error output, which is the log of the helper
+     * processes.
+     *
+     * @param e
+     *            or null.
+     */
+    static void log(String message, Throwable e) {
+        System.err.println(e == null ? message : message + ": " + e);
+        if (e != null && (verbose || e instanceof RuntimeException || e instanceof Error)) {
+            e.printStackTrace();
+        }
+    }
+
+    /**
+     * @param ret
+     *            what a function of the libraries returned: an error if it is
+     *            negative.
+     */
+    static void check(int ret) throws IOException {
+        if (ret < 0) {
+            throw new IOException("FFmpeg error: " + FFmpegApi.av_strerror(ret));
+        }
     }
 
     private static void setLogLevel() {
@@ -390,6 +435,10 @@ final class FFmpegLibs {
         }
 
         AVDictionary dictionary = new AVDictionary();
+        // Playlists and other formats refer to other files and network addresses:
+        // those of the evidence must never be opened. Input read through a Reader
+        // needs none
+        av_dict_set(dictionary, "protocol_whitelist", context != null ? "none" : "file", 0);
         for (Map.Entry<String, String> option : options.entrySet()) {
             av_dict_set(dictionary, option.getKey(), option.getValue(), 0);
         }

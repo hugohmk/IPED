@@ -85,6 +85,14 @@ public class MultiViewer extends AbstractViewer {
         return getSupportedViewer(contentType) != null;
     }
 
+    /**
+     * @return if items of a type must be loaded instead of their previews.
+     */
+    public boolean needsOriginal(String contentType) {
+        AbstractViewer viewer = contentType == null ? null : getSupportedViewer(contentType);
+        return viewer != null && viewer.needsOriginal();
+    }
+
     private AbstractViewer getSupportedViewer(String contentType) {
         AbstractViewer result = null;
         for (AbstractViewer viewer : viewerList) {
@@ -214,6 +222,8 @@ public class MultiViewer extends AbstractViewer {
         for (AbstractViewer viewer : viewerList) {
             if (viewer instanceof ImageViewer) {
                 ((ImageViewer) viewer).setBlurFilter(enableBlur);
+            } else if (viewer instanceof VideoViewer) {
+                ((VideoViewer) viewer).setBlurFilter(enableBlur);
             }
         }
     }
@@ -222,8 +232,27 @@ public class MultiViewer extends AbstractViewer {
         for (AbstractViewer viewer : viewerList) {
             if (viewer instanceof ImageViewer) {
                 ((ImageViewer) viewer).setGrayFilter(enableGray);
+            } else if (viewer instanceof VideoViewer) {
+                ((VideoViewer) viewer).setGrayFilter(enableGray);
             }
         }
+    }
+
+    /**
+     * Plays the audio or video being shown, or pauses it.
+     *
+     * @return false if something else is being shown.
+     */
+    public boolean togglePlay() {
+        if (currentViewer instanceof VideoViewer) {
+            ((VideoViewer) currentViewer).togglePlay();
+            return true;
+        }
+        if (currentViewer instanceof AudioViewer) {
+            ((AudioViewer) currentViewer).togglePlay();
+            return true;
+        }
+        return false;
     }
 
     public void searchInViewer() {
