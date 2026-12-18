@@ -45,7 +45,7 @@
         <!-- FFmpeg shared libraries for Windows and Linux x86-64 (see the README.txt of the zip), called
              in-process through FFM by iped-engine's video thumbs: unpacked by iped-app into the release
              and by iped-engine for its tests -->
-        <ffmpeg.zip.version>8.1.4-24-lgpl-shared</ffmpeg.zip.version>
+        <ffmpeg.zip.version>9.1-54-lgpl-shared</ffmpeg.zip.version>
 
         <!--dependencies-->
         <tika.version>2.4.0</tika.version><!-- SyncMetadata change done in commit b673cf4 can be reverted when version is upgraded to include solution of https://issues.apache.org/jira/browse/TIKA-4126 -->

@@ -30,7 +30,7 @@ import java.nio.charset.StandardCharsets;
  * pointer to a pointer, e.g. to free a struct and set the pointer to NULL,
  * update the object they get.
  * <p>
- * The fields are at the offsets of FFmpeg 8 (see {@link FFmpegHeaders}), which
+ * The fields are at the offsets of FFmpeg 9 (see {@link FFmpegHeaders}), which
  * FFmpeg keeps within a major version: new fields are added at the end of the
  * structs. {@link #init} refuses libraries of another major version, or older
  * than the headers the offsets come from, and checks some offsets against the

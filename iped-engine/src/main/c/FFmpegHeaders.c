@@ -10,7 +10,7 @@
  *   gcc -std=c11 -I <ffmpeg>/include FFmpegHeaders.c -o FFmpegHeaders
  *
  * VERSION_NAME can be defined with the name of the FFmpeg version, e.g.
- * -DVERSION_NAME=\"n8.1.4\". The output goes to the standard output.
+ * -DVERSION_NAME=\"n9.1\". The output goes to the standard output.
  */
 #include <errno.h>
 #include <stddef.h>
