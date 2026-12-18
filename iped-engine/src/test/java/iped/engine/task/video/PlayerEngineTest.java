@@ -454,6 +454,46 @@ public class PlayerEngineTest {
         assertEquals(8, player.engine.getStatus().time(), 0.1);
     }
 
+    /**
+     * A format that can't seek and does not tell its duration, as those of many
+     * games: it is read again from its start. Red for 1 s, then lime for 1 s, at 30
+     * frames per second.
+     */
+    @Test
+    public void testFormatWithoutSeeking() throws Exception {
+        open("colors.roq", 0, false);
+        player.awaitFrame(1);
+        assertEquals(2, player.engine.getStatus().info().duration(), 0.05);
+        assertEquals(0, player.last().time(), 0.001);
+        assertTrue(player.last().color()[0] > 200 && player.last().color()[1] < 50);
+        Frame lime = player.seek(1, 1.5, true);
+        assertEquals(1.5, lime.time(), 0.001);
+        assertTrue(lime.color()[1] > 200 && lime.color()[0] < 50);
+        Frame red = player.seek(2, 0.2, true);
+        assertEquals(0.2, red.time(), 0.001);
+        assertTrue(red.color()[0] > 200 && red.color()[1] < 50);
+        player.engine.setSpeed(4);
+        player.engine.play();
+        player.await("the end", () -> player.engine.getStatus().state() == State.ENDED);
+        assertTrue("last frame " + player.last().time(), player.last().time() > 1.9);
+    }
+
+    /**
+     * A video without keyframes, as some damaged ones: its frames are shown as the
+     * decoder can make them, as the video thumbs do, instead of nothing.
+     */
+    @Test
+    public void testDamagedVideo() throws Exception {
+        open("colors_no_keyframes.264", 0, false);
+        player.engine.setSpeed(8);
+        player.engine.play();
+        player.await("the end",
+                () -> player.engine.getStatus().state() == State.ENDED || player.engine.getStatus().failure() != null);
+        assertNull(player.engine.getStatus().failure());
+        assertTrue("frames " + player.count(), player.count() > 10);
+        assertTrue("last frame " + player.last().time(), player.last().time() > 7);
+    }
+
     @Test
     public void testPaletteAfterSeek() throws Exception {
         open("colors_pal8.avi", 0, false);
