@@ -10,7 +10,7 @@
  *   gcc -std=c11 -I <ffmpeg>/include FFmpegHeaders.c -o FFmpegHeaders
  *
  * VERSION_NAME can be defined with the name of the FFmpeg version, e.g.
- * -DVERSION_NAME=\"n8.1.4\". The output goes to the standard output.
+ * -DVERSION_NAME=\"n9.1\". The output goes to the standard output.
  */
 #include <errno.h>
 #include <stddef.h>
@@ -287,6 +287,7 @@ int main(void) {
     INT(AVCOL_TRC_RESERVED0);
     INT(AVCOL_TRC_UNSPECIFIED);
     INT(AVCOL_TRC_RESERVED);
+    INT(AVCOL_TRC_LINEAR);
     INT(AVCOL_TRC_SMPTE2084);
     INT(AVCOL_TRC_ARIB_STD_B67);
     INT(AVCOL_SPC_UNSPECIFIED);
