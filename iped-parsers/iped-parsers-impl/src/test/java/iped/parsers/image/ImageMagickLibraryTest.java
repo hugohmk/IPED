@@ -15,7 +15,10 @@ import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.file.Files;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.TimeoutException;
@@ -219,6 +222,92 @@ public class ImageMagickLibraryTest {
             assertNull(library.getImage(new ByteArrayInputStream(text), 256, false, (long) text.length));
             assertNull(library.getImage(new ByteArrayInputStream(new byte[0]), 256, false, 0L));
             assertNull(library.getDimension(new ByteArrayInputStream(text)));
+        }
+    }
+
+    // Pages of the TIFF images made here: gray, without compression
+    private static final int PAGE_SIZE = 64;
+    private static final int STRIP_ROWS = 8;
+    private static final int STRIPS = PAGE_SIZE / STRIP_ROWS;
+    private static final int STRIP_BYTES = PAGE_SIZE * STRIP_ROWS;
+    private static final int TAGS = 9;
+    /** Where the list of the strips of the first page is. */
+    private static final int STRIP_OFFSETS = 8 + 2 + 12 * TAGS + 4;
+
+    private static int gray(int page, int row) {
+        return 40 + 100 * page + row;
+    }
+
+    private static void putTag(ByteBuffer tiff, int tag, int count, int value) {
+        // A list of numbers of 32 bits, or a number of 16 bits
+        tiff.putShort((short) tag).putShort((short) (count > 1 ? 4 : 3)).putInt(count).putInt(value);
+    }
+
+    /** A TIFF image with the directories of all its pages first, then the pixels. */
+    private static byte[] createTiff(int pages) {
+        int pixels = 8 + pages * (2 + 12 * TAGS + 4 + 8 * STRIPS);
+        ByteBuffer tiff = ByteBuffer.allocate(pixels + pages * STRIPS * STRIP_BYTES).order(ByteOrder.LITTLE_ENDIAN);
+        tiff.put((byte) 'I').put((byte) 'I').putShort((short) 42).putInt(8);
+        for (int page = 0; page < pages; page++) {
+            int lists = tiff.position() + 2 + 12 * TAGS + 4;
+            tiff.putShort((short) TAGS);
+            putTag(tiff, 256, 1, PAGE_SIZE); // width
+            putTag(tiff, 257, 1, PAGE_SIZE); // height
+            putTag(tiff, 258, 1, 8); // bits per sample
+            putTag(tiff, 259, 1, 1); // no compression
+            putTag(tiff, 262, 1, 1); // 0 is black
+            putTag(tiff, 273, STRIPS, lists); // where the strips are
+            putTag(tiff, 277, 1, 1); // samples per pixel
+            putTag(tiff, 278, 1, STRIP_ROWS); // rows per strip
+            putTag(tiff, 279, STRIPS, lists + 4 * STRIPS); // bytes of the strips
+            tiff.putInt(page + 1 < pages ? lists + 8 * STRIPS : 0); // next page
+            for (int i = 0; i < STRIPS; i++) {
+                tiff.putInt(pixels + (page * STRIPS + i) * STRIP_BYTES);
+            }
+            for (int i = 0; i < STRIPS; i++) {
+                tiff.putInt(STRIP_BYTES);
+            }
+        }
+        for (int page = 0; page < pages; page++) {
+            for (int row = 0; row < PAGE_SIZE; row++) {
+                for (int x = 0; x < PAGE_SIZE; x++) {
+                    tiff.put((byte) gray(page, row));
+                }
+            }
+        }
+        return tiff.array();
+    }
+
+    /** The image must have the first rows of the first page, and be black below. */
+    private static void checkFirstPage(ExternalImageConverter library, byte[] tiff, int rows) {
+        BufferedImage image = library.getImage(new ByteArrayInputStream(tiff), 256, false, (long) tiff.length);
+        assertNotNull(image);
+        assertEquals(PAGE_SIZE, image.getWidth());
+        assertEquals(PAGE_SIZE, image.getHeight());
+        for (int y = 0; y < PAGE_SIZE; y++) {
+            int expected = y < rows ? gray(0, y) : 0;
+            for (int x = 0; x < PAGE_SIZE; x++) {
+                assertEquals("row " + y, expected, argb(image, x, y) & 0xFF);
+            }
+        }
+    }
+
+    @Test
+    public void testDamagedTiff() throws Exception {
+        byte[] whole = createTiff(1);
+        byte[] cut = Arrays.copyOf(whole, whole.length - 3 * STRIP_BYTES);
+        // the first page has strips out of the file, the second one is whole
+        byte[] pages = createTiff(2);
+        for (int strip = STRIPS - 2; strip < STRIPS; strip++) {
+            ByteBuffer.wrap(pages).order(ByteOrder.LITTLE_ENDIAN).putInt(STRIP_OFFSETS + 4 * strip, 1 << 30);
+        }
+        for (ExternalImageConverter library : libraries()) {
+            checkFirstPage(library, whole, PAGE_SIZE);
+            checkFirstPage(library, cut, PAGE_SIZE - 3 * STRIP_ROWS);
+            checkFirstPage(library, pages, PAGE_SIZE - 2 * STRIP_ROWS);
+            // without its directory there is nothing to decode
+            byte[] start = Arrays.copyOf(whole, 64);
+            assertNull(library.getImage(new ByteArrayInputStream(start), 256, false, (long) start.length));
         }
     }
 
