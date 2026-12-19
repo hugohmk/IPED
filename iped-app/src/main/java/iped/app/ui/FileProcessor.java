@@ -74,6 +74,7 @@ public class FileProcessor extends CancelableWorker<Void, Void> implements IFile
         this.docId = docId;
 
         App.get().setLastSelectedDoc(docId);
+        App.get().getViewerController().itemSelected();
 
         if (docId >= 0) {
             try {
