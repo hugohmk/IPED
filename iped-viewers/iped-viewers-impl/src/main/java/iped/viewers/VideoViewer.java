@@ -12,6 +12,7 @@ import java.util.function.Function;
 import javax.swing.SwingUtilities;
 
 import iped.data.IItem;
+import iped.data.IItemReader;
 import iped.io.IStreamSource;
 import iped.parsers.util.MetadataUtil;
 import iped.properties.ExtraProperties;
@@ -41,19 +42,30 @@ public class VideoViewer extends AbstractViewer {
      */
     private final class FramesViewer extends ImageViewer {
 
+        // The video: the faces found in its frames are kept in it
+        private volatile IItemReader item;
+
         FramesViewer() {
             imagePanel.addImageMouseListener(new MouseAdapter() {
                 @Override
                 public void mouseClicked(MouseEvent e) {
                     if (e.getButton() == MouseEvent.BUTTON1 && e.getClickCount() == 2) {
-                        double position = getFramePosition(e.getPoint());
-                        if (position >= 0) {
-                            imagePanel.fitToWindow();
-                            playerPanel.playFromPosition(position);
-                        }
+                        // As it was before the clicks
+                        imagePanel.fitToWindow();
+                        playerPanel.play(0);
                     }
                 }
             });
+        }
+
+        @Override
+        protected void cleanState(boolean cleanRotation) {
+            super.cleanState(cleanRotation);
+            // Called first when an image is loaded: the frames are not an item
+            IItemReader video = item;
+            if (video != null) {
+                loadFacesAttributes(video);
+            }
         }
 
         @Override
@@ -69,7 +81,7 @@ public class VideoViewer extends AbstractViewer {
         }
 
         private void updatePlayer() {
-            SwingUtilities.invokeLater(() -> playerPanel.setFilters(applyGrayScale, applyBlurFilter));
+            SwingUtilities.invokeLater(() -> MediaPlayerPanel.setFilters(applyGrayScale, applyBlurFilter));
         }
 
         private void setFilters(boolean gray, boolean blur) {
@@ -87,11 +99,15 @@ public class VideoViewer extends AbstractViewer {
      *            creates the player.
      * @param externalOpener
      *            opens an item with an external program.
+     * @param window
+     *            where the items can be played instead, or null.
      */
-    public VideoViewer(Function<MediaPlayer.Listener, MediaPlayer> playerFactory, Consumer<IItem> externalOpener) {
+    public VideoViewer(Function<MediaPlayer.Listener, MediaPlayer> playerFactory, Consumer<IItem> externalOpener,
+            MediaPlayerPanel.PlayerWindow window) {
         super(new BorderLayout());
         this.externalOpener = externalOpener;
         playerPanel = new MediaPlayerPanel(playerFactory, true);
+        playerPanel.setWindow(window, false);
         playerPanel.setIdleComponent(framesViewer.getPanel());
         playerPanel.setFilterListener(framesViewer::setFilters);
         getPanel().add(playerPanel, BorderLayout.CENTER);
@@ -128,6 +144,7 @@ public class VideoViewer extends AbstractViewer {
         Object token = new Object();
         current = token;
         IStreamSource frames = getFrames(content);
+        framesViewer.item = frames != null && content instanceof IItemReader ? (IItemReader) content : null;
         SwingUtilities.invokeLater(() -> {
             if (current == token) {
                 setSource(playerPanel, content, externalOpener);
@@ -189,8 +206,23 @@ public class VideoViewer extends AbstractViewer {
         framesViewer.setBlurFilter(enableBlur);
     }
 
+    /**
+     * As in the viewer of images, for the faces found in the frames.
+     */
+    public void setEnableHighlightFacesButton(boolean enable) {
+        framesViewer.setEnableHighlightFacesButton(enable);
+    }
+
+    public void setEnableAgeEstimationCombo(boolean enable) {
+        framesViewer.setEnableAgeEstimationCombo(enable);
+    }
+
     public void setGrayFilter(boolean enableGray) {
         framesViewer.setGrayFilter(enableGray);
+    }
+
+    public boolean isPlaying() {
+        return playerPanel.isPlaying();
     }
 
     /**
@@ -198,6 +230,14 @@ public class VideoViewer extends AbstractViewer {
      */
     public void togglePlay() {
         playerPanel.togglePlay();
+    }
+
+    /**
+     * Plays an item from its start, now if it is in the viewer, else when it is
+     * loaded, if it is the next one.
+     */
+    public void playFromStart(IStreamSource content) {
+        SwingUtilities.invokeLater(() -> playerPanel.playFromStart(content));
     }
 
     @Override

@@ -13,6 +13,7 @@ import static iped.engine.task.video.FFmpegApi.avio_alloc_context;
 import static iped.engine.task.video.FFmpegApi.avio_context_free;
 import static iped.engine.task.video.FFmpegHeaders.AVERROR_EIO;
 import static iped.engine.task.video.FFmpegHeaders.AVERROR_EOF;
+import static iped.engine.task.video.FFmpegHeaders.AVERROR_EXIT;
 import static iped.engine.task.video.FFmpegHeaders.AVSEEK_FORCE;
 import static iped.engine.task.video.FFmpegHeaders.AVSEEK_SIZE;
 import static iped.engine.task.video.FFmpegHeaders.AV_LOG_ERROR;
@@ -28,8 +29,10 @@ import static java.lang.foreign.ValueLayout.JAVA_BYTE;
 import static java.lang.foreign.ValueLayout.JAVA_INT;
 import static java.lang.foreign.ValueLayout.JAVA_LONG;
 
+import java.io.Closeable;
 import java.io.File;
 import java.io.IOException;
+import java.io.RandomAccessFile;
 import java.lang.foreign.Arena;
 import java.lang.foreign.FunctionDescriptor;
 import java.lang.foreign.Linker;
@@ -75,6 +78,14 @@ final class FFmpegLibs {
 
     private static final String TOOLS_FOLDER = "tools/ffmpeg";
 
+    /**
+     * Most bytes of each allocation of the libraries: more than those of the
+     * pictures of 8K videos, less than the tables that a few bytes of a crafted file
+     * can ask for.
+     */
+    static final String MAX_ALLOC_PROPERTY = "iped.ffmpeg.maxAlloc";
+    private static final long MAX_ALLOC = 512L << 20;
+
     private static final boolean IS_WINDOWS = System.getProperty("os.name", "").toLowerCase(Locale.ROOT)
             .startsWith("windows");
 
@@ -110,6 +121,40 @@ final class FFmpegLibs {
          * @return the number of bytes read, up to length, or -1 at its end.
          */
         int read(long position, byte[] buffer, int length) throws IOException;
+    }
+
+    /**
+     * Reads a file. The libraries do not open it themselves: to do it they need the
+     * protocol of files, with which they also open those that its content refers to,
+     * as playlists do, and those of a network path.
+     */
+    static final class FileReader implements Reader, Closeable {
+        private final RandomAccessFile in;
+        private final long size;
+
+        FileReader(File file) throws IOException {
+            in = new RandomAccessFile(file, "r");
+            size = in.length();
+        }
+
+        @Override
+        public long size() {
+            return size;
+        }
+
+        @Override
+        public int read(long position, byte[] buffer, int length) throws IOException {
+            if (position >= size) {
+                return -1;
+            }
+            in.seek(position);
+            return in.read(buffer, 0, length);
+        }
+
+        @Override
+        public void close() throws IOException {
+            in.close();
+        }
     }
 
     private static final class ReaderInput {
@@ -199,6 +244,8 @@ final class FFmpegLibs {
                 lookup = lookup == null ? library : lookup.or(library);
             }
             FFmpegApi.init(lookup);
+            ignoreInvalidArguments();
+            FFmpegApi.av_max_alloc(Long.getLong(MAX_ALLOC_PROPERTY, MAX_ALLOC));
 
             interruptCallback = upcall("interrupt", FunctionDescriptor.of(JAVA_INT, ADDRESS));
             readCallback = upcall("read", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, JAVA_INT));
@@ -210,6 +257,32 @@ final class FFmpegLibs {
         } catch (Throwable e) {
             logger.warn("FFmpeg libraries could not be loaded, they will not be used for videos", e);
             return false;
+        }
+    }
+
+    /**
+     * On Windows, a function of the C library that is given an invalid argument
+     * ends the process at once. FFmpeg does it with the date of a damaged MLV file,
+     * which it does not check. With this the function just fails, as in other
+     * systems, and the file is opened, or refused, as any other one.
+     */
+    private static void ignoreInvalidArguments() {
+        if (!IS_WINDOWS) {
+            return;
+        }
+        try {
+            // The handler of such arguments is a function that does nothing. It can
+            // ignore what it is given: in the x64 convention the caller frees it
+            MemorySegment nothing = SymbolLookup.libraryLookup("kernel32.dll", Arena.global())
+                    .findOrThrow("GetLastError");
+            MethodHandle setHandler = Linker.nativeLinker().downcallHandle(
+                    SymbolLookup.libraryLookup("ucrtbase.dll", Arena.global())
+                            .findOrThrow("_set_invalid_parameter_handler"),
+                    FunctionDescriptor.of(ADDRESS, ADDRESS));
+            MemorySegment previous = (MemorySegment) setHandler.invokeExact(nothing);
+            logger.debug("Handler of invalid arguments set, before {}", previous);
+        } catch (Throwable e) {
+            logger.debug("Handler of invalid arguments not set", e);
         }
     }
 
@@ -396,6 +469,36 @@ final class FFmpegLibs {
      */
     static AVFormatContext openInput(Reader reader, String name, String format, Map<String, String> options,
             long deadline) {
+        AVFormatContext input = openReader(reader, name, format, options, deadline);
+        if (format == null && !name.isEmpty() && (input == null || isChosenByName(input)) && !mustStop(deadline)) {
+            // Detected just by its content
+            if (input != null) {
+                closeInput(input);
+            }
+            input = openReader(reader, "", null, options, deadline);
+        }
+        if (format == null && input == null && !mustStop(deadline)) {
+            // It may be refused because of a damaged part that the pictures do not need
+            Reader repaired = HeaderRepair.repair(reader, deadline);
+            if (repaired != null) {
+                input = openReader(repaired, "", null, options, deadline);
+            }
+        }
+        return input;
+    }
+
+    /**
+     * @return true if the input was opened by the demuxer that takes pictures by
+     *         their file names alone (those found by their content have other names),
+     *         e.g. an MPEG program stream renamed to .jpg. It also takes a name with
+     *         a number pattern as a sequence of files.
+     */
+    static boolean isChosenByName(AVFormatContext input) {
+        return input.iformat().name().equals("image2");
+    }
+
+    private static AVFormatContext openReader(Reader reader, String name, String format, Map<String, String> options,
+            long deadline) {
         if (!isAvailable()) {
             return null;
         }
@@ -413,7 +516,9 @@ final class FFmpegLibs {
         ReaderInput readerInput = new ReaderInput(reader);
         readerInput.context = context;
         readers.set(readerInput);
-        AVFormatContext input = openInput(name, context, format, options, deadline);
+        // A name with a number pattern, e.g. "my%20drawing.png" (%20d), is taken as that
+        // of a sequence of images, which are other files
+        AVFormatContext input = openInput(name.replace('%', '_'), context, format, options, deadline);
         if (input == null) {
             freeReader();
         }
@@ -501,6 +606,10 @@ final class FFmpegLibs {
             ReaderInput input = readers.get();
             if (input == null) {
                 return AVERROR_EIO;
+            }
+            if (interrupt(MemorySegment.NULL) != 0) {
+                // FFmpeg asks the interrupt callback only when it reads by itself
+                return AVERROR_EXIT;
             }
             int n = input.reader.read(input.position, input.buffer, Math.min(size, input.buffer.length));
             if (n <= 0) {

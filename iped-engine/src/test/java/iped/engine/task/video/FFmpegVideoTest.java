@@ -17,6 +17,8 @@ import java.io.EOFException;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
@@ -247,6 +249,27 @@ public class FFmpegVideoTest {
             List<BufferedImage> frames = new ArrayList<>();
             checkRawFrames(extract(video, 4, 32, 24, 45000, frames), frames);
         }
+    }
+
+    /**
+     * Several threads may conceal the errors of a damaged video in another way each
+     * time, and how many are given depends on what else is being processed: a small
+     * one has just one, so its thumbs are always the same.
+     */
+    @Test
+    public void testThreadsOfSmallVideo() throws IOException {
+        for (String name : new String[] { "colors.mp4", "colors.264", "colors.h263", "colors_tones.mp4" }) {
+            try (FFmpegVideo video = FFmpegVideo.open(getResource(name), 15000)) {
+                List<BufferedImage> frames = new ArrayList<>();
+                extract(video, 4, 32, 24, 45000, 8, frames);
+                assertEquals(name, 4, frames.size());
+                assertEquals(name, 1, video.getDecoderThreads());
+            }
+        }
+        // By the work, not by how long the video is
+        assertEquals(1, FFmpegVideo.limitThreads(20, 1920, 1080, 8));
+        assertEquals(8, FFmpegVideo.limitThreads(1000, 1920, 1080, 8));
+        assertEquals(8, FFmpegVideo.limitThreads(20, 7680, 4320, 8));
     }
 
     @Test
@@ -491,6 +514,34 @@ public class FFmpegVideoTest {
         } finally {
             FFmpegHelper.release(helper, reusable);
         }
+    }
+
+    /**
+     * An MLV file whose date does not exist ended the process on Windows.
+     */
+    @Test
+    public void testInvalidDate() throws IOException {
+        ByteBuffer mlv = ByteBuffer.allocate(88).order(ByteOrder.LITTLE_ENDIAN);
+        mlv.put("MLVI".getBytes(StandardCharsets.US_ASCII)).putInt(52);
+        mlv.put("v2.0".getBytes(StandardCharsets.US_ASCII));
+        // One frame of H.264 video, at 25 frames per second
+        mlv.putShort(32, (short) 5).putInt(36, 1).putInt(44, 25).putInt(48, 1);
+        mlv.position(52).put("RTCI".getBytes(StandardCharsets.US_ASCII)).putInt(36).putLong(0);
+        while (mlv.hasRemaining()) {
+            mlv.putShort((short) 40000);
+        }
+        long crashed = FFmpegHelper.getCrashedCount();
+        FFmpegHelper helper = FFmpegHelper.acquire();
+        boolean reusable = false;
+        try {
+            if (helper.open(reader(mlv.array(), new int[1]), "date.mlv", 15000) != null) {
+                helper.close();
+            }
+            reusable = true;
+        } finally {
+            FFmpegHelper.release(helper, reusable);
+        }
+        assertEquals(crashed, FFmpegHelper.getCrashedCount());
     }
 
     @Test

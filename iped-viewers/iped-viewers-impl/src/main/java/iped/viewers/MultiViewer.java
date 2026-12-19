@@ -239,6 +239,14 @@ public class MultiViewer extends AbstractViewer {
     }
 
     /**
+     * @return if audio or video is being played here.
+     */
+    public boolean isPlaying() {
+        return currentViewer instanceof VideoViewer && ((VideoViewer) currentViewer).isPlaying()
+                || currentViewer instanceof AudioViewer && ((AudioViewer) currentViewer).isPlaying();
+    }
+
+    /**
      * Plays the audio or video being shown, or pauses it.
      *
      * @return false if something else is being shown.
@@ -253,6 +261,20 @@ public class MultiViewer extends AbstractViewer {
             return true;
         }
         return false;
+    }
+
+    /**
+     * Plays an item of audio or video from its start, now if it is shown, else
+     * when it is loaded in its viewer, if it is the next one.
+     */
+    public void playFromStart(IStreamSource content) {
+        for (AbstractViewer viewer : viewerList) {
+            if (viewer instanceof VideoViewer) {
+                ((VideoViewer) viewer).playFromStart(content);
+            } else if (viewer instanceof AudioViewer) {
+                ((AudioViewer) viewer).playFromStart(content);
+            }
+        }
     }
 
     public void searchInViewer() {

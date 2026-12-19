@@ -942,7 +942,7 @@ public class App extends JFrame implements WindowListener, IMultiSearchResultPro
         galleryModel.setBlurFilter(enableBlur);
         galleryBlurButton.setSelected(enableBlur);
         gallery.repaint();
-        viewerController.setBlurFilter(enableBlur);
+        viewerController.getMultiViewer().setBlurFilter(enableBlur);
     }
 
     protected void toggleGlobalGrayScale() {
@@ -950,7 +950,7 @@ public class App extends JFrame implements WindowListener, IMultiSearchResultPro
         galleryModel.setGrayFilter(enableGray);
         galleryGrayButton.setSelected(enableGray);
         gallery.repaint();
-        viewerController.setGrayFilter(enableGray);
+        viewerController.getMultiViewer().setGrayFilter(enableGray);
     }
 
     public void updateUI(boolean refresh) {
