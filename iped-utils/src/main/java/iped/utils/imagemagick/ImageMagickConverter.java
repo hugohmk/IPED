@@ -18,6 +18,8 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
+import java.nio.channels.FileChannel;
+import java.nio.channels.FileChannel.MapMode;
 import java.util.Arrays;
 import java.util.concurrent.TimeoutException;
 
@@ -54,6 +56,10 @@ public final class ImageMagickConverter {
      * makes the progress monitor (a Java upcall) slower than the decoding.
      */
     private static final byte[] QOI_MAGIC = { 'q', 'o', 'i', 'f' };
+
+    /** Magics of TIFF and BigTIFF images, in little and big endian. */
+    private static final byte[][] TIFF_MAGICS = { { 'I', 'I', 42, 0 }, { 'M', 'M', 0, 42 }, { 'I', 'I', 43, 0 },
+            { 'M', 'M', 0, 43 } };
 
     private final ImageMagickLibrary library;
     private final File tempDir;
@@ -288,10 +294,37 @@ public final class ImageMagickConverter {
         }
         if (input.blob != null) {
             library.setFilename(wand, FIRST_FRAME);
-            return ping ? library.pingImageBlob(wand, input.blob) : library.readImageBlob(wand, input.blob);
+            return ping ? library.pingImageBlob(wand, input.blob)
+                    : library.readImageBlob(wand, input.blob) || readPartialTiff(wand, input, call);
         }
         String path = input.file.getAbsolutePath() + FIRST_FRAME;
-        return ping ? library.pingImage(wand, path) : library.readImage(wand, path);
+        return ping ? library.pingImage(wand, path)
+                : library.readImage(wand, path) || readPartialTiff(wand, input, call);
+    }
+
+    /**
+     * Reads what can be decoded of the image if it is a damaged TIFF, which
+     * ImageMagick failed to read, see {@link PartialTiffReader}.
+     */
+    private boolean readPartialTiff(MemorySegment wand, Input input, Call call) {
+        PartialTiffReader reader = library.getPartialTiffReader();
+        if (reader == null || !call.proceed() || !input.isTiff()) {
+            return false;
+        }
+        if (input.blob != null) {
+            return reader.read(library, wand, input.blob, call);
+        }
+        if (!input.deleteFile) {
+            // An error reading a file mapped in memory ends the process: only the
+            // temporary copies of large images are mapped
+            return false;
+        }
+        try (Arena arena = Arena.ofConfined(); FileChannel channel = FileChannel.open(input.file.toPath())) {
+            return reader.read(library, wand, channel.map(MapMode.READ_ONLY, 0, channel.size(), arena), call);
+        } catch (IOException e) {
+            logger.debug("Error mapping {}", input.file, e);
+            return false;
+        }
     }
 
     private void logFailure(MemorySegment wand, String step) {
@@ -482,6 +515,15 @@ public final class ImageMagickConverter {
 
         private boolean isEmpty() {
             return blob != null ? blob.byteSize() == 0 : file.length() == 0;
+        }
+
+        private boolean isTiff() {
+            for (byte[] magic : TIFF_MAGICS) {
+                if (blob != null ? startsWith(blob, magic) : startsWith(file, magic)) {
+                    return true;
+                }
+            }
+            return false;
         }
 
         private static boolean startsWith(File file, byte[] magic) {

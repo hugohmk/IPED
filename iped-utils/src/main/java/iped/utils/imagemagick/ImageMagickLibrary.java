@@ -127,6 +127,9 @@ public final class ImageMagickLibrary {
     /** Reads HEIF/AVIF images from memory, or null. */
     private final HeifDecoder heifDecoder;
 
+    /** Reads damaged TIFF images in part, or null. */
+    private final PartialTiffReader partialTiffReader;
+
     private final MethodHandle newMagickWand;
     private final MethodHandle destroyMagickWand;
     private final MethodHandle magickReadImage;
@@ -307,6 +310,7 @@ public final class ImageMagickLibrary {
         heifDecoder = Boolean.parseBoolean(System.getProperty(HEIF_FROM_MEMORY_PROP, "true"))
                 ? HeifDecoder.load(IS_WINDOWS ? Path.of(libraryPath).getParent() : null)
                 : null;
+        partialTiffReader = PartialTiffReader.load(lookup, coreLookup, progressMonitor);
 
         logger.info("ImageMagick library loaded in-process: {} ({}), threads={}, area limit={}", version, libraryPath,
                 (long) magickGetResourceLimit.invokeExact(THREAD_RESOURCE),
@@ -408,7 +412,7 @@ public final class ImageMagickLibrary {
         throw new IOException("ImageMagick 7.1 library not found, tried " + names);
     }
 
-    private static MethodHandle function(SymbolLookup lookup, String name, FunctionDescriptor descriptor) {
+    static MethodHandle function(SymbolLookup lookup, String name, FunctionDescriptor descriptor) {
         MemorySegment symbol = lookup.find(name)
                 .orElseThrow(() -> new UnsatisfiedLinkError("ImageMagick function not found: " + name));
         return LINKER.downcallHandle(symbol, descriptor);
@@ -539,6 +543,10 @@ public final class ImageMagickLibrary {
 
     HeifDecoder getHeifDecoder() {
         return heifDecoder;
+    }
+
+    PartialTiffReader getPartialTiffReader() {
+        return partialTiffReader;
     }
 
     /**
