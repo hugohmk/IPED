@@ -1,328 +1,173 @@
-/*
- * Licensed to the Apache Software Foundation (ASF) under one or more
- * contributor license agreements.  See the NOTICE file distributed with
- * this work for additional information regarding copyright ownership.
- * The ASF licenses this file to You under the Apache License, Version 2.0
- * (the "License"); you may not use this file except in compliance with
- * the License.  You may obtain a copy of the License at
- *
- *     http://www.apache.org/licenses/LICENSE-2.0
- *
- * Unless required by applicable law or agreed to in writing, software
- * distributed under the License is distributed on an "AS IS" BASIS,
- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- * See the License for the specific language governing permissions and
- * limitations under the License.
- */
 package iped.parsers.video;
 
 import java.io.BufferedInputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.nio.file.Files;
-import java.text.DecimalFormat;
-import java.text.NumberFormat;
+import java.nio.ByteBuffer;
 import java.util.Arrays;
-import java.util.Collection;
-import java.util.Collections;
-import java.util.Date;
-import java.util.HashMap;
-import java.util.HashSet;
-import java.util.List;
-import java.util.Locale;
-import java.util.Map;
-import java.util.Optional;
-import java.util.Set;
 
-import com.drew.imaging.mp4.Mp4Reader;
-import com.drew.metadata.Directory;
-import com.drew.metadata.MetadataException;
-import com.drew.metadata.mp4.Mp4BoxHandler;
-import com.drew.metadata.mp4.Mp4Directory;
-import com.drew.metadata.mp4.media.Mp4SoundDirectory;
-import com.drew.metadata.mp4.media.Mp4VideoDirectory;
+import org.apache.tika.annotation.TikaComponent;
+import org.apache.tika.exception.TikaException;
+import org.apache.tika.io.TikaInputStream;
+import org.apache.tika.metadata.HttpHeaders;
+import org.apache.tika.metadata.Metadata;
+import org.apache.tika.parser.ParseContext;
+import org.apache.tika.parser.video.SubtitleTracks;
+import org.apache.tika.sax.BodyContentHandler;
+import org.apache.tika.sax.EmbeddedContentHandler;
+import org.apache.tika.sax.XHTMLContentHandler;
 import org.xml.sax.ContentHandler;
 import org.xml.sax.SAXException;
 
-import org.apache.tika.exception.RuntimeSAXException;
-import org.apache.tika.exception.TikaException;
-import org.apache.tika.io.TikaInputStream;
-import org.apache.tika.metadata.Metadata;
-import org.apache.tika.metadata.Property;
-import org.apache.tika.metadata.TikaCoreProperties;
-import org.apache.tika.metadata.XMPDM;
-import org.apache.tika.mime.MediaType;
-import org.apache.tika.parser.AbstractParser;
-import org.apache.tika.parser.ParseContext;
-import org.apache.tika.parser.mp4.TikaMp4BoxHandler;
-import org.apache.tika.sax.XHTMLContentHandler;
-import org.apache.tika.utils.StringUtils;
-
 import iped.data.IItemReader;
+import iped.io.SeekableInputStream;
+import iped.utils.SeekableFileInputStream;
 
 /**
- * Parser for the MP4 media container format, as well as the older
- * QuickTime format that MP4 is based on.
- * <p>
- * This uses Drew Noakes' metadata-extractor: https://github.com/drewnoakes/metadata-extractor
- * <p>
- * Copy of the MP4Parser of Apache Tika 2.4.0 that does not read a temporary
- * copy of the whole video, which Tika makes when it is not a file, e.g. in a
- * disk image. It reads the item's own stream, on which metadata-extractor skips
- * the boxes it does not need, as the media data, by seeking.
+ * The MP4 and QuickTime parser of Tika, without reading the media data, most of
+ * the size of a video. Tika skips it, but a TikaInputStream skips by reading, so
+ * each video would be read to its end, also decompressing it in some disk
+ * images. This one gives Tika the video with zeros in the place of its media
+ * data, which is skipped by seeking. The subtitles, which are media data, are
+ * read by seeking from the videos that are files, the ones where Tika looks for
+ * them.
  */
-public class MP4Parser extends AbstractParser {
-    /**
-     * Serial version UID
-     */
-    private static final long serialVersionUID = 84011216792285L;
-    private static final Map<MediaType, List<String>> typesMap = new HashMap<>();
-    private static final Set<MediaType> SUPPORTED_TYPES =
-            Collections.unmodifiableSet(typesMap.keySet());
+@TikaComponent(name = "iped-mp4-parser", spi = false)
+public class MP4Parser extends org.apache.tika.parser.mp4.MP4Parser {
 
-    private static final MediaType APPLICATION_MP4 = MediaType.application("mp4");
-    private static final int MAX_ERROR_MESSAGES = 100;
-    static {
-        // All types should be 4 bytes long, space padded as needed
-        typesMap.put(MediaType.audio("mp4"), Arrays.asList("M4A ", "M4B ", "F4A ", "F4B "));
-        typesMap.put(MediaType.video("3gpp"),
-                Arrays.asList("3ge6", "3ge7", "3gg6", "3gp1", "3gp2", "3gp3", "3gp4", "3gp5",
-                        "3gp6", "3gs7"));
-        typesMap.put(MediaType.video("3gpp2"), Arrays.asList("3g2a", "3g2b", "3g2c"));
-        typesMap.put(MediaType.video("mp4"), Arrays.asList("mp41", "mp42"));
-        typesMap.put(MediaType.video("x-m4v"), Arrays.asList("M4V ", "M4VH", "M4VP"));
+    private static final long serialVersionUID = 1L;
 
-        typesMap.put(MediaType.video("quicktime"), Collections.emptyList());
-        typesMap.put(MediaType.application("mp4"), Collections.emptyList());
-    }
+    @Override
+    public void parse(TikaInputStream tis, ContentHandler handler, Metadata metadata, ParseContext context)
+            throws IOException, SAXException, TikaException {
 
-    public Set<MediaType> getSupportedTypes(ParseContext context) {
-        return SUPPORTED_TYPES;
-    }
-
-    public void parse(InputStream stream, ContentHandler handler, Metadata metadata,
-                      ParseContext context) throws IOException, SAXException, TikaException {
-
-        InputStream video = getSkippingStream(stream, metadata, context);
-        try {
-            XHTMLContentHandler xhtml = new XHTMLContentHandler(handler, metadata);
-            xhtml.startDocument();
-            com.drew.metadata.Metadata mp4Metadata = new com.drew.metadata.Metadata();
-            Mp4BoxHandler boxHandler = new TikaMp4BoxHandler(mp4Metadata, metadata, xhtml);
-            try {
-                Mp4Reader.extract(video, boxHandler);
-            } catch (RuntimeSAXException e) {
-                throw (SAXException) e.getCause();
+        try (SeekableInputStream video = getVideo(tis, metadata, context)) {
+            if (video == null) {
+                super.parse(tis, handler, metadata, context);
+                return;
             }
-            //TODO -- figure out how to get IOExceptions out of boxhandler. Mp4Reader
-            //currently swallows IOExceptions.
-            Set<String> errorMessages =
-                    processMp4Directories(
-                            mp4Metadata.getDirectoriesOfType(Mp4Directory.class),
-                    metadata);
-
-            for (String m : errorMessages) {
-                metadata.add(TikaCoreProperties.TIKA_META_EXCEPTION_WARNING, m);
+            XHTMLContentHandler xhtml = new XHTMLContentHandler(handler, metadata, context);
+            xhtml.startDocument();
+            SubtitleTracks subtitles = null;
+            if (isExtractSubtitles() && tis.hasFile()) {
+                subtitles = SubtitleTracks.readMp4(tis, metadata, context, isExtractClosedCaptions(),
+                        getVideoCaptionScan());
+            }
+            Metadata length = new Metadata();
+            length.set(HttpHeaders.CONTENT_LENGTH, Long.toString(video.size()));
+            try (TikaInputStream boxes = TikaInputStream.get(new NoMediaDataStream(video), length)) {
+                super.parse(boxes, new EmbeddedContentHandler(new BodyContentHandler(xhtml)), metadata, context);
+            }
+            if (subtitles != null) {
+                subtitles.emit(xhtml);
             }
             xhtml.endDocument();
-        } finally {
-            if (video != stream) {
-                video.close();
-            }
         }
     }
 
     /**
-     * @return a stream of the video that skips by seeking, so that the boxes not
-     *         needed, as the media data (most of the file), are not read:
-     *         TikaInputStream skips by reading. The file, if it is one, else the
-     *         stream of the item being parsed, else the stream given.
+     * @return a stream of the video that seeks: the file, if it is one, else the
+     *         stream of the item being parsed. Null if there is none, or if the
+     *         video is in memory, where nothing is gained.
      */
-    private static InputStream getSkippingStream(InputStream stream, Metadata metadata,
-            ParseContext context) throws IOException {
-        TikaInputStream tis = TikaInputStream.cast(stream);
-        if (tis != null && tis.hasFile()) {
-            return Files.newInputStream(tis.getPath());
+    private static SeekableInputStream getVideo(TikaInputStream tis, Metadata metadata, ParseContext context)
+            throws IOException {
+        if (tis.hasFile()) {
+            return new SeekableFileInputStream(tis.getFile());
+        }
+        if (tis.hasReliableLength()) {
+            return null;
         }
         // The item, not a stream embedded in it parsed with its context: the
         // metadata given is that of the item
         IItemReader item = context.get(IItemReader.class);
         if (item != null && item.getMetadata() == metadata) {
-            return new BufferedInputStream(item.getSeekableInputStream(), 1 << 16);
+            return item.getSeekableInputStream();
         }
-        return stream;
+        return null;
     }
 
-    private Set<String> processMp4Directories(Collection<Mp4Directory> mp4Directories,
-                                         Metadata metadata) {
-        Set<String> errorMsgs = new HashSet<>();
-        for (Mp4Directory mp4Directory : mp4Directories) {
-            for (String m : mp4Directory.getErrors()) {
-                if (errorMsgs.size() < MAX_ERROR_MESSAGES) {
-                    errorMsgs.add(m);
-                } else {
-                    break;
-                }
+    /**
+     * A video with zeros in the place of its media data, the content of the mdat
+     * boxes, which is not read from it. Closing it does not close the video.
+     */
+    private static class NoMediaDataStream extends InputStream {
+
+        private static final int MDAT = 0x6d646174;
+
+        // The media data of smaller boxes is read: it is in the buffer, or almost
+        private static final int BUFFER_SIZE = 1 << 16;
+
+        private final SeekableInputStream video;
+        private final long size;
+        private InputStream in;
+        private long position;
+
+        // Of the current box of the top level: where its media data starts, which is
+        // its end if it has none to skip, and where the next box starts
+        private long mediaData;
+        private long nextBox;
+
+        NoMediaDataStream(SeekableInputStream video) throws IOException {
+            this.video = video;
+            this.size = video.size();
+            this.in = new BufferedInputStream(video, BUFFER_SIZE);
+        }
+
+        @Override
+        public int read() throws IOException {
+            byte[] b = new byte[1];
+            return read(b, 0, 1) < 0 ? -1 : b[0] & 0xff;
+        }
+
+        @Override
+        public int read(byte[] b, int off, int len) throws IOException {
+            if (len == 0) {
+                return 0;
             }
-/*            for (Tag t : mp4Directory.getTags()) {
-                System.out.println(mp4Directory.getClass() + " : " + t.getTagName()
-                                + " : " + mp4Directory.getString(t.getTagType()));
-            }*/
-            if (mp4Directory instanceof Mp4SoundDirectory) {
-                processMp4SoundDirectory((Mp4SoundDirectory) mp4Directory, metadata);
-            } else if (mp4Directory instanceof Mp4VideoDirectory) {
-                processMp4VideoDirectory((Mp4VideoDirectory) mp4Directory, metadata);
+            if (position >= size) {
+                return -1;
+            }
+            if (position == nextBox) {
+                startBox();
+            }
+            int read;
+            if (position < mediaData) {
+                read = in.read(b, off, (int) Math.min(len, mediaData - position));
             } else {
-                processActualMp4Directory(mp4Directory, metadata);
+                read = (int) Math.min(len, Math.min(nextBox, size) - position);
+                Arrays.fill(b, off, off + read, (byte) 0);
             }
-        }
-        return errorMsgs;
-    }
-
-    private void processMp4VideoDirectory(Mp4VideoDirectory mp4Directory, Metadata metadata) {
-        addInt(mp4Directory, metadata, Mp4VideoDirectory.TAG_HEIGHT, Metadata.IMAGE_LENGTH);
-        addInt(mp4Directory, metadata, Mp4VideoDirectory.TAG_WIDTH, Metadata.IMAGE_WIDTH);
-        if (mp4Directory.containsTag(Mp4VideoDirectory.TAG_COMPRESSOR_NAME)) {
-            String compressor = mp4Directory.getString(Mp4VideoDirectory.TAG_COMPRESSOR_NAME);
-            metadata.set(XMPDM.VIDEO_COMPRESSOR, compressor);
-        }
-    }
-
-    private void processMp4SoundDirectory(Mp4SoundDirectory mp4SoundDirectory,
-                                        Metadata metadata) {
-        addInt(mp4SoundDirectory, metadata, Mp4SoundDirectory.TAG_AUDIO_SAMPLE_RATE,
-                XMPDM.AUDIO_SAMPLE_RATE);
-
-        try {
-            int numChannels = mp4SoundDirectory.getInt(Mp4SoundDirectory.TAG_NUMBER_OF_CHANNELS);
-
-            if (numChannels == 1) {
-                metadata.set(XMPDM.AUDIO_CHANNEL_TYPE, "Mono");
-            } else if (numChannels == 2) {
-                metadata.set(XMPDM.AUDIO_CHANNEL_TYPE, "Stereo");
-            } else {
-                //??? log
+            if (read > 0) {
+                position += read;
             }
-
-        } catch (MetadataException e) {
-            //log
+            return read;
         }
-    }
 
-    private void addInt(Mp4Directory mp4Directory, Metadata metadata, int tag,
-                        Property property) {
-        try {
-            int val = mp4Directory.getInt(tag);
-            metadata.set(property, val);
-        } catch (MetadataException e) {
-            //log
-        }
-    }
-
-    private void processActualMp4Directory(Mp4Directory mp4Directory, Metadata metadata) {
-        addDate(mp4Directory, metadata, Mp4Directory.TAG_CREATION_TIME, TikaCoreProperties.CREATED);
-        addDate(mp4Directory, metadata, Mp4Directory.TAG_MODIFICATION_TIME,
-                TikaCoreProperties.MODIFIED);
-        handleBrands(mp4Directory, metadata);
-        handleDurationInSeconds(mp4Directory, metadata);
-
-        addDouble(mp4Directory, metadata, Mp4Directory.TAG_LATITUDE, TikaCoreProperties.LATITUDE);
-        addDouble(mp4Directory, metadata, Mp4Directory.TAG_LONGITUDE, TikaCoreProperties.LONGITUDE);
-        addInt(mp4Directory, metadata, Mp4Directory.TAG_TIME_SCALE, XMPDM.AUDIO_SAMPLE_RATE);
-    }
-
-    private void handleDurationInSeconds(Mp4Directory mp4Directory, Metadata metadata) {
-        String durationInSeconds = mp4Directory.getString(Mp4Directory.TAG_DURATION_SECONDS);
-        if (durationInSeconds == null) {
-            return;
-        }
-        if (! durationInSeconds.contains("/")) {
-            try {
-                double d = Double.parseDouble(durationInSeconds);
-                DecimalFormat df =
-                        (DecimalFormat) NumberFormat.getNumberInstance(Locale.ROOT);
-                df.applyPattern("0.0#");
-                metadata.set(XMPDM.DURATION, df.format(d));
-            } catch (NumberFormatException e) {
-                //swallow
+        private void startBox() throws IOException {
+            if (mediaData < nextBox) {
+                // After media data that was not read
+                video.seek(position);
+                in = new BufferedInputStream(video, BUFFER_SIZE);
             }
-            return;
-        }
-        String[] bits = durationInSeconds.split("/");
-        if (bits.length != 2) {
-            return;
-        }
-        double durationSeconds;
-        try {
-            long numerator = Long.parseLong(bits[0]);
-            long denominator = Long.parseLong(bits[1]);
-            if (denominator != 0) {
-                durationSeconds = (double) numerator / (double) denominator;
-                // Get the duration
-                //TODO Replace this with a 2dp Duration Property Converter
-                //avoid thread safety issues by creating a new decimal format for every call
-                //threadlocal doesn't play well in long running processes.
-                DecimalFormat df =
-                        (DecimalFormat) NumberFormat.getNumberInstance(Locale.ROOT);
-                df.applyPattern("0.0#");
-                metadata.set(XMPDM.DURATION, df.format(durationSeconds));
+            in.mark(16);
+            ByteBuffer header = ByteBuffer.wrap(in.readNBytes(16));
+            in.reset();
+
+            int headerSize = 8;
+            long boxSize = header.limit() < headerSize ? 0 : Integer.toUnsignedLong(header.getInt(0));
+            if (boxSize == 1) {
+                headerSize = 16;
+                boxSize = header.limit() < headerSize ? 0 : header.getLong(8);
             }
-        } catch (NumberFormatException e) {
-            //log
-            return;
-        }
-    }
-
-    private void handleBrands(Mp4Directory mp4Directory, Metadata metadata) {
-
-
-        String majorBrand = mp4Directory.getString(Mp4Directory.TAG_MAJOR_BRAND);
-        // Identify the type based on the major brand
-        Optional<MediaType> typeHolder = typesMap.entrySet().stream()
-                .filter(e -> e.getValue().contains(majorBrand)).findFirst()
-                .map(Map.Entry::getKey);
-
-        if (!typeHolder.isPresent()) {
-            String compatibleBrands =
-                    mp4Directory.getString(Mp4Directory.TAG_COMPATIBLE_BRANDS);
-            if (compatibleBrands != null) {
-                // If no match for major brand, see if any of the compatible brands match
-                typeHolder = typesMap.entrySet().stream().filter(e ->
-                        e.getValue().stream().anyMatch(compatibleBrands::contains))
-                        .findFirst().map(Map.Entry::getKey);
+            if (boxSize < headerSize || boxSize > Long.MAX_VALUE - position) {
+                // Not a box, where Tika stops: nothing else is skipped
+                mediaData = nextBox = Long.MAX_VALUE;
+                return;
             }
+            nextBox = position + boxSize;
+            boolean skip = header.getInt(4) == MDAT && boxSize > BUFFER_SIZE;
+            mediaData = skip ? position + headerSize : nextBox;
         }
-        MediaType type = typeHolder.orElse(MediaType.application("mp4"));
-        if (metadata.getValues(Metadata.CONTENT_TYPE) == null) {
-            metadata.set(Metadata.CONTENT_TYPE, type.toString());
-        } else if (! type.equals(APPLICATION_MP4)) { //todo check for specialization?
-            metadata.set(Metadata.CONTENT_TYPE, type.toString());
-        }
-        if (type.getType().equals("audio") && ! StringUtils.isBlank(majorBrand)) {
-            metadata.set(XMPDM.AUDIO_COMPRESSOR, majorBrand.trim());
-        }
-
-    }
-
-    private void addDate(Mp4Directory mp4Directory, Metadata metadata, int tag,
-                         Property property) {
-        Date d = mp4Directory.getDate(tag);
-        if (d == null) {
-            return;
-        }
-        metadata.set(property, d);
-
-    }
-
-    private void addDouble(Directory mp4Directory, Metadata metadata, int tag,
-                           Property property) {
-        try {
-            double val = mp4Directory.getDouble(tag);
-            metadata.set(property, val);
-        } catch (MetadataException e) {
-            //log
-            return;
-        }
-
     }
 }

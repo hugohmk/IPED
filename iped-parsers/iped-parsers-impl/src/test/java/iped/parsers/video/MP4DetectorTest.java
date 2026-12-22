@@ -14,6 +14,7 @@ import java.nio.file.Files;
 import org.apache.tika.io.TikaInputStream;
 import org.apache.tika.metadata.Metadata;
 import org.apache.tika.mime.MediaType;
+import org.apache.tika.parser.ParseContext;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
@@ -31,6 +32,10 @@ public class MP4DetectorTest {
         File file = temporary.newFile("video.mp4");
         Files.write(file.toPath(), video);
         return file;
+    }
+
+    private static MediaType detect(TikaInputStream tis) throws IOException {
+        return new MP4Detector().detect(tis, new Metadata(), new ParseContext());
     }
 
     /**
@@ -51,7 +56,7 @@ public class MP4DetectorTest {
                     return itemStream;
                 }
             });
-            assertEquals(MediaType.video("mp4"), new MP4Detector().detect(tis, new Metadata()));
+            assertEquals(MediaType.video("mp4"), detect(tis));
             assertTrue(itemStream.read + " of " + video.length, itemStream.read > 0 && itemStream.read < 1 << 20);
             assertFalse(tis.hasFile());
             assertEquals(0, tis.getPosition());
@@ -64,7 +69,7 @@ public class MP4DetectorTest {
     @Test
     public void testFile() throws IOException {
         try (TikaInputStream tis = TikaInputStream.get(getVideo().toPath())) {
-            assertEquals(MediaType.video("mp4"), new MP4Detector().detect(tis, new Metadata()));
+            assertEquals(MediaType.video("mp4"), detect(tis));
             assertEquals(0, tis.getPosition());
         }
     }
@@ -76,7 +81,7 @@ public class MP4DetectorTest {
     public void testStream() throws IOException {
         byte[] video = Files.readAllBytes(getVideo().toPath());
         try (TikaInputStream tis = TikaInputStream.get(new ByteArrayInputStream(video))) {
-            assertEquals(MediaType.video("mp4"), new MP4Detector().detect(tis, new Metadata()));
+            assertEquals(MediaType.video("mp4"), detect(tis));
             assertFalse(tis.hasFile());
         }
     }
@@ -85,7 +90,7 @@ public class MP4DetectorTest {
     public void testNotMp4() throws IOException {
         byte[] bytes = "\0\0\0\u0018ftypqt  not an MP4 file".getBytes(StandardCharsets.ISO_8859_1);
         try (TikaInputStream tis = TikaInputStream.get(new ByteArrayInputStream(bytes))) {
-            assertEquals(MediaType.OCTET_STREAM, new MP4Detector().detect(tis, new Metadata()));
+            assertEquals(MediaType.OCTET_STREAM, detect(tis));
             assertEquals(0, tis.getPosition());
         }
     }
