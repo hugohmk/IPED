@@ -7,10 +7,10 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 
 import org.apache.tika.detect.Detector;
-import org.apache.tika.io.TemporaryResources;
 import org.apache.tika.io.TikaInputStream;
 import org.apache.tika.metadata.Metadata;
 import org.apache.tika.mime.MediaType;
+import org.apache.tika.parser.ParseContext;
 import org.apache.tika.parser.mp4.TikaMp4BoxHandler;
 import org.apache.tika.sax.XHTMLContentHandler;
 
@@ -39,74 +39,70 @@ public class MP4Detector implements Detector {
     }
 
     @Override
-    public MediaType detect(InputStream stream, Metadata metadata) throws IOException {
+    public MediaType detect(TikaInputStream tis, Metadata metadata, ParseContext context) throws IOException {
 
-        if (stream == null) {
+        if (tis == null) {
             return MediaType.OCTET_STREAM;
         }
 
-        try (TemporaryResources tmp = new TemporaryResources()) {
-            TikaInputStream tis = TikaInputStream.get(stream, tmp);
+        byte[] prefix = new byte[12];
+        int len = tis.peek(prefix);
+        if (len < prefix.length)
+            return MediaType.OCTET_STREAM;
 
-            byte[] prefix = new byte[12];
-            int len = tis.peek(prefix);
-            if (len < prefix.length)
-                return MediaType.OCTET_STREAM;
-
-            boolean match = true;
-            for (byte[] header : headers) {
-                match = true;
-                for (int i = 0; i < header.length; i++) {
-                    if (prefix[i + 4] != header[i]) {
-                        match = false;
-                        break;
-                    }
-                }
-                if (match) {
+        boolean match = true;
+        for (byte[] header : headers) {
+            match = true;
+            for (int i = 0; i < header.length; i++) {
+                if (prefix[i + 4] != header[i]) {
+                    match = false;
                     break;
                 }
             }
-            if (!match) {
-                return MediaType.OCTET_STREAM;
+            if (match) {
+                break;
             }
+        }
+        if (!match) {
+            return MediaType.OCTET_STREAM;
+        }
 
-            XHTMLContentHandler xhtml = new XHTMLContentHandler(new IgnoreContentHandler(), metadata);
-            com.drew.metadata.Metadata mp4Metadata = new com.drew.metadata.Metadata();
-            Mp4BoxHandler boxHandler = new TikaMp4BoxHandler(mp4Metadata, metadata, xhtml);
-            try (InputStream boxes = getSkippingStream(tis)) {
-                Mp4Reader.extract(boxes != null ? boxes : tis, boxHandler);
+        XHTMLContentHandler xhtml = new XHTMLContentHandler(new IgnoreContentHandler(), metadata);
+        com.drew.metadata.Metadata mp4Metadata = new com.drew.metadata.Metadata();
+        Mp4BoxHandler boxHandler = new TikaMp4BoxHandler(mp4Metadata, metadata, xhtml, context);
+        try (InputStream boxes = getSkippingStream(tis)) {
+            Mp4Reader.extract(boxes != null ? boxes : tis, boxHandler);
+        }
+
+        boolean hasErrors = false;
+        boolean hasAudio = false;
+        for (Mp4Directory mp4Directory : mp4Metadata.getDirectoriesOfType(Mp4Directory.class)) {
+            if (mp4Directory instanceof Mp4VideoDirectory) {
+                return MediaType.video("mp4");
             }
-
-            boolean hasErrors = false;
-            boolean hasAudio = false;
-            for (Mp4Directory mp4Directory : mp4Metadata.getDirectoriesOfType(Mp4Directory.class)) {
-                if (mp4Directory instanceof Mp4VideoDirectory) {
-                    return MediaType.video("mp4");
-                }
-                if (mp4Directory instanceof Mp4SoundDirectory) {
-                    hasAudio = true;
-                }
-                if (!hasErrors && mp4Directory.hasErrors()) {
-                    hasErrors = true;
-                }
+            if (mp4Directory instanceof Mp4SoundDirectory) {
+                hasAudio = true;
             }
+            if (!hasErrors && mp4Directory.hasErrors()) {
+                hasErrors = true;
+            }
+        }
 
-            if (hasErrors) {
-                if (tis.getOpenContainer() instanceof SimpleInputStreamFactory) {
-                    try (InputStream is = new BufferedInputStream(((SimpleInputStreamFactory) tis.getOpenContainer()).getInputStream())) {
-                        if (hasVideoBlock(is)) {
-                            return MediaType.video("mp4");
-                        }
+        if (hasErrors) {
+            if (tis.getOpenContainer() instanceof SimpleInputStreamFactory) {
+                try (InputStream is = new BufferedInputStream(((SimpleInputStreamFactory) tis.getOpenContainer()).getInputStream())) {
+                    if (hasVideoBlock(is)) {
+                        return MediaType.video("mp4");
                     }
                 }
             }
-            if (hasAudio) {
-                return MediaType.audio("mp4");
-            }
-
-            // fallback to the generic mp4 container mime
-            return MediaType.application("mp4");
         }
+        if (hasAudio) {
+            return MediaType.audio("mp4");
+        }
+
+        // fallback to the generic mp4 container mime
+        return MediaType.application("mp4");
     }
 
     /**

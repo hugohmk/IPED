@@ -51,9 +51,11 @@ import javax.imageio.ImageReader;
 import javax.imageio.stream.ImageInputStream;
 
 import org.apache.commons.io.IOUtils;
+import org.apache.tika.annotation.TikaComponent;
 import org.apache.tika.exception.TikaException;
 import org.apache.tika.io.TemporaryResources;
 import org.apache.tika.io.TikaInputStream;
+import org.apache.tika.metadata.HttpHeaders;
 import org.apache.tika.metadata.Metadata;
 import org.apache.tika.mime.MediaType;
 import org.apache.tika.parser.AbstractParser;
@@ -94,6 +96,7 @@ import iped.utils.ImageUtil;
  * @author Nassif
  *
  */
+@TikaComponent(name = "iped-tesseract-ocr-parser", spi = false)
 public class OCRParser extends AbstractParser implements AutoCloseable {
 
     /**
@@ -109,7 +112,8 @@ public class OCRParser extends AbstractParser implements AutoCloseable {
 
     private static final String TOOL_NAME = "tesseract"; //$NON-NLS-1$
 
-    private static final String CHILD_PREFIX = "-child-"; //$NON-NLS-1$
+    private static final String CHILD_PREFIX = "-child-";
+    private static final String PAGES_PREFIX = "-pages-";
 
     private static final String OCR_STORAGE = "ocr-results.db"; //$NON-NLS-1$
 
@@ -587,7 +591,7 @@ public class OCRParser extends AbstractParser implements AutoCloseable {
      * as a simple XHTML document to the given SAX content handler.
      */
     @Override
-    public void parse(InputStream stream, ContentHandler handler, Metadata metadata, ParseContext context)
+    public void parse(TikaInputStream stream, ContentHandler handler, Metadata metadata, ParseContext context)
             throws IOException, SAXException, TikaException {
 
         if (!ENABLED)
@@ -601,24 +605,26 @@ public class OCRParser extends AbstractParser implements AutoCloseable {
         File output = null, tmpOutput = null;
         String outFileName = null;
         try {
-            TikaInputStream tikaStream = TikaInputStream.get(stream, tmp);
             boolean library = effectiveMode != Mode.PROCESSES;
             File input = null;
             long size;
             if (!library) {
-                input = tikaStream.getFile();
-                size = tikaStream.getLength();
+                input = stream.getFile();
+                size = stream.getLength();
             } else {
                 // the length only, without making a copy of the item
-                size = tikaStream.hasLength() ? tikaStream.getLength() : -1;
+                size = stream.hasLength() ? stream.getLength() : -1;
             }
-            if (metadata.get(Metadata.CONTENT_LENGTH) != null)
-                size = Long.parseLong(metadata.get(Metadata.CONTENT_LENGTH));
+            if (metadata.get(HttpHeaders.CONTENT_LENGTH) != null)
+                size = Long.parseLong(metadata.get(HttpHeaders.CONTENT_LENGTH));
             if (size < 0)
-                size = tikaStream.getLength();
-            Source source = new Source(tikaStream, tmp, size);
+                size = stream.getLength();
+            Source source = new Source(stream, tmp, size);
             ItemInfo itemInfo = context.get(ItemInfo.class);
             String itemPath = itemInfo.getPath();
+
+            // only some pages of a PDF, when its parser selected them
+            OCRPages pages = context.get(OCRPages.class);
 
             OCROutputFolder outDir = context.get(OCROutputFolder.class);
             if (outDir != null)
@@ -630,7 +636,10 @@ public class OCRParser extends AbstractParser implements AutoCloseable {
                     String hash = itemInfo.getHash();
                     outFileName = hash;
                     if (itemInfo.getChild() > -1) {
-                        outFileName += CHILD_PREFIX + itemInfo.getChild(); // $NON-NLS-1$
+                        outFileName += CHILD_PREFIX + itemInfo.getChild();
+                    }
+                    if (pages != null) {
+                        outFileName += PAGES_PREFIX + pages.getId();
                     }
 
                     String ocrText = getOcrTextFromDb(outFileName, outputBase);
@@ -648,7 +657,7 @@ public class OCRParser extends AbstractParser implements AutoCloseable {
                     String mediaType = metadata.get(StandardParser.INDEXER_CONTENT_TYPE);
                     if (library) {
                         OcrText text = new OcrText(xhtml);
-                        parseWithLibrary(text, source, mediaType, itemPath);
+                        parseWithLibrary(text, source, mediaType, itemPath, pages);
                         storeOcrTextInDb(outFileName, text.stored.toString().trim(), outputBase);
                         return;
                     }
@@ -661,8 +670,8 @@ public class OCRParser extends AbstractParser implements AutoCloseable {
                     }
                     tmpOutput = new File(outputBase, "ocr-" + random.nextLong() + ".txt"); //$NON-NLS-1$ //$NON-NLS-2$
 
-                    if (mediaType.equals("application/pdf")) { //$NON-NLS-1$
-                        parsePDF(xhtml, tmp, input, tmpOutput, itemPath);
+                    if (mediaType.equals("application/pdf")) {
+                        parsePDF(xhtml, tmp, input, tmpOutput, itemPath, pages);
 
                     } else if (nonStandardSupportedTypes.contains(MediaType.parse(mediaType))
                             || (mediaType.equals("image/bmp") && ImageUtil.isCompressedBMP(input))) {
@@ -763,11 +772,11 @@ public class OCRParser extends AbstractParser implements AutoCloseable {
      * Same as the processes path of {@link #parse}, with the Tesseract library:
      * the images go to Tesseract through memory, the text comes back as a string.
      */
-    private void parseWithLibrary(OcrText text, Source source, String mediaType, String itemPath)
+    private void parseWithLibrary(OcrText text, Source source, String mediaType, String itemPath, OCRPages pages)
             throws IOException, SAXException, TikaException {
 
         if (mediaType.equals("application/pdf")) {
-            parsePDF(text, source.getFile(), itemPath);
+            parsePDF(text, source.getFile(), itemPath, pages);
 
         } else if (nonStandardSupportedTypes.contains(MediaType.parse(mediaType))
                 || (mediaType.equals("image/bmp") && source.isCompressedBMP())) {
@@ -827,18 +836,21 @@ public class OCRParser extends AbstractParser implements AutoCloseable {
         }
     }
 
-    private void parsePDF(OcrText text, File input, String itemPath)
+    private void parsePDF(OcrText text, File input, String itemPath, OCRPages pages)
             throws IOException, SAXException, TikaException {
         PDFToImage pdfConverter = new PDFToImage();
         if (pdfConverter.isExternalConversion() && getLibraryMode() == Mode.HELPERS) {
-            // out of IPED's process as well, without a process per page: the helper
-            // that recognizes the pages renders them
-            parsePDFInHelper(text, input, itemPath, pdfConverter);
+            // out of IPED's process as well, without the workers of PDFToImage: the
+            // helper that recognizes the pages renders them
+            parsePDFInHelper(text, input, itemPath, pdfConverter, pages);
             return;
         }
         try {
             pdfConverter.load(input);
             for (int page = 0; page < pdfConverter.getNumPages(); page++) {
+                if (pages != null && !pages.contains(page)) {
+                    continue;
+                }
                 String pageText;
                 if (pdfConverter.isExternalConversion()) {
                     // converted by another process, into a file
@@ -870,9 +882,8 @@ public class OCRParser extends AbstractParser implements AutoCloseable {
 
     /**
      * Pages in a row a helper could not render after which the rest of a PDF is
-     * skipped: e.g. a page count of millions for the pages there are. Each of them
-     * fails at once, unlike a process converting a page. High enough for pages
-     * after a damaged part of a PDF (e.g. carved) to be OCRed still.
+     * skipped: e.g. a page count of millions for the pages there are. High enough
+     * for pages after a damaged part of a PDF (e.g. carved) to be OCRed still.
      */
     private static final int MAX_PAGES_NOT_RENDERED_IN_A_ROW = 100;
 
@@ -881,11 +892,11 @@ public class OCRParser extends AbstractParser implements AutoCloseable {
 
     /**
      * The pages of a PDF rendered and recognized in a helper, which opens the PDF:
-     * the conversion out of IPED's process of {@link PDFToImage}, without a process
-     * per page. As in {@link #parsePDF}, a page not rendered or not recognized is
+     * the conversion out of IPED's process of {@link PDFToImage}, without its
+     * workers. As in {@link #parsePDF}, a page not rendered or not recognized is
      * logged and skipped.
      */
-    private void parsePDFInHelper(OcrText text, File input, String itemPath, PDFToImage settings)
+    private void parsePDFInHelper(OcrText text, File input, String itemPath, PDFToImage settings, OCRPages pages)
             throws IOException, SAXException, TikaException {
         PdfSession session;
         try {
@@ -907,6 +918,9 @@ public class OCRParser extends AbstractParser implements AutoCloseable {
             int numPages = session.getNumPages();
             int inARow = 0;
             for (int page = 0; page < numPages; page++) {
+                if (pages != null && !pages.contains(page)) {
+                    continue;
+                }
                 int current = page;
                 String pageText;
                 try {
@@ -1165,16 +1179,19 @@ public class OCRParser extends AbstractParser implements AutoCloseable {
         }
     }
 
-    private void parsePDF(XHTMLContentHandler xhtml, TemporaryResources tmp, File input, File output, String itemPath)
-            throws IOException, SAXException, TikaException {
+    private void parsePDF(XHTMLContentHandler xhtml, TemporaryResources tmp, File input, File output, String itemPath,
+            OCRPages pages) throws IOException, SAXException, TikaException {
 
         PDFToImage pdfConverter = new PDFToImage();
         try {
             pdfConverter.load(input);
             for (int page = 0; page < pdfConverter.getNumPages(); page++) {
+                if (pages != null && !pages.contains(page)) {
+                    continue;
+                }
                 File imageFile = null;
                 try {
-                    imageFile = File.createTempFile("iped-ocr", "." + PDFToImage.EXT); //$NON-NLS-1$ //$NON-NLS-2$
+                    imageFile = File.createTempFile("iped-ocr", "." + PDFToImage.EXT);
                     boolean success = pdfConverter.convert(page, imageFile);
                     if (!success || !imageFile.exists())
                         continue;

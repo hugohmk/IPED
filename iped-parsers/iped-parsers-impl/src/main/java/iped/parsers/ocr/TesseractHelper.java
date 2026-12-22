@@ -875,8 +875,8 @@ public final class TesseractHelper {
         cmd.addAll(JvmFlags.NATIVE_AND_UNSAFE_NO_JAVAFX);
         // The work is done by Tesseract, in native memory: a small Java heap,
         // committed when needed, a light JIT, no performance data file. Pages of
-        // PDFs are rendered on the heap: the one a process converting pages has,
-        // when they are converted out of IPED's process (see OCRParser)
+        // PDFs are rendered on the heap: the one a worker of PDFToImage has, when they
+        // are converted out of IPED's process (see OCRParser)
         PDFToImage pdfSettings = new PDFToImage();
         cmd.add("-Xms8m");
         cmd.add("-Xmx" + (pdfSettings.isExternalConversion() ? pdfSettings.getExternalConversionMaxMemory() : "256m"));
@@ -1008,9 +1008,8 @@ public final class TesseractHelper {
 
     /**
      * The classes the helper needs: these ones and IPED's utilities, from the jar
-     * or folder each one comes from, first; then, to render pages of PDFs, the
-     * classpath the processes converting pages have (PDFToImage): IPED's jars, or
-     * this process' one if the classes are not in jars (tests).
+     * or folder each one comes from, first; then, to render pages of PDFs, IPED's
+     * jars, or the classpath of this process if the classes are not in jars (tests).
      */
     private static List<String> getClasspath() throws IOException {
         List<String> paths = new ArrayList<>();

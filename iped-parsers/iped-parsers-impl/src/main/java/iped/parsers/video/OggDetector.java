@@ -1,7 +1,6 @@
 package iped.parsers.video;
 
 import java.io.IOException;
-import java.io.InputStream;
 import java.util.Arrays;
 
 import org.apache.commons.io.IOUtils;
@@ -9,15 +8,16 @@ import org.apache.tika.detect.Detector;
 import org.apache.tika.io.TikaInputStream;
 import org.apache.tika.metadata.Metadata;
 import org.apache.tika.mime.MediaType;
+import org.apache.tika.parser.ParseContext;
 
 /**
- * Detects the types of Ogg files with the OggDetector of vorbis-java-tika,
- * which it replaces (see ParserConfig.xml), without temporary files. That one
- * asks for the length of the stream, so Tika copies a stream that is not a
- * file, e.g. in a disk image, to a temporary file, and then it reads the whole
- * file, keeping it in memory. This one gives it just the start of the file, up
- * to 1 MB, where the first packets of all its streams are. Only the streams of
- * the later links of a chained file, rarely of other kinds, are not seen.
+ * Detects the types of Ogg files with the OggDetector of Tika, which it replaces
+ * (see ParserConfig.json), without temporary files. That one reads the whole
+ * file and, if it is not a file, e.g. in a disk image, keeps a copy of what it
+ * reads in memory or, above 1 MB, in a temporary file. This one gives it just
+ * the start of the file, up to 1 MB, where the first packets of all its streams
+ * are. Only the streams of the later links of a chained file, rarely of other
+ * kinds, are not seen.
  */
 public class OggDetector implements Detector {
 
@@ -28,27 +28,26 @@ public class OggDetector implements Detector {
     // Size of the header of an Ogg page, followed by its lacing values
     private static final int PAGE_HEADER = 27;
 
-    private final Detector detector = new org.gagravarr.tika.OggDetector();
+    private final Detector detector = new org.apache.tika.detect.ogg.OggDetector();
 
     @Override
-    public MediaType detect(InputStream input, Metadata metadata) throws IOException {
-        if (input == null || !input.markSupported() || TikaInputStream.cast(input) == null) {
-            // It reads at most 4 bytes of these
-            return detector.detect(input, metadata);
+    public MediaType detect(TikaInputStream tis, Metadata metadata, ParseContext context) throws IOException {
+        if (tis == null) {
+            return MediaType.OCTET_STREAM;
         }
         byte[] start;
-        input.mark(MAX_READ);
+        tis.mark(MAX_READ);
         try {
-            start = readStart(input);
+            start = readStart(tis);
         } finally {
-            input.reset();
+            tis.reset();
         }
         if (start == null) {
             return MediaType.OCTET_STREAM;
         }
-        // Its length is known, so it is not copied to a temporary file
-        try (TikaInputStream tis = TikaInputStream.get(start)) {
-            return detector.detect(tis, metadata);
+        // In memory, so no other copy is made
+        try (TikaInputStream startStream = TikaInputStream.get(start)) {
+            return detector.detect(startStream, metadata, context);
         }
     }
 
@@ -56,7 +55,7 @@ public class OggDetector implements Detector {
      * @return the start of an Ogg file, up to the end of its last whole page if the
      *         file goes on after it, or null if it is not an Ogg file.
      */
-    private static byte[] readStart(InputStream input) throws IOException {
+    private static byte[] readStart(TikaInputStream input) throws IOException {
         byte[] magic = new byte[4];
         if (IOUtils.read(input, magic) < magic.length || magic[0] != 'O' || magic[1] != 'g' || magic[2] != 'g'
                 || magic[3] != 'S') {
