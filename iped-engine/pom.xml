@@ -14,6 +14,8 @@
         <release.dir>${project.parent.build.directory}/release/iped-${project.version}</release.dir>
         <!-- read by the unpacking of the FFmpeg libraries for the tests, set by -DskipTests -->
         <skipTests>false</skipTests>
+        <!-- the version used by jersey.version, see root pom -->
+        <grizzly.version>2.4.4</grizzly.version>
     </properties>
 
     <dependencies>
@@ -232,7 +234,7 @@
         <dependency>
   			<groupId>org.apache.pdfbox</groupId>
   			<artifactId>pdfbox</artifactId>
-  			<version>${pdfbox.version}</version>
+  			<version>${pdfbox.patched.version}</version>
   			<exclusions>
   			    <exclusion>
                     <groupId>commons-logging</groupId>
@@ -274,6 +276,12 @@
             <groupId>org.glassfish.jersey.inject</groupId>
             <artifactId>jersey-hk2</artifactId>
         </dependency>
+        <!-- the javax.ws.rs package of Jersey 2, with the same classes of jakarta.ws.rs-api 2.1.6: see root pom -->
+        <dependency>
+            <groupId>javax.ws.rs</groupId>
+            <artifactId>javax.ws.rs-api</artifactId>
+            <version>2.1.1</version>
+        </dependency>
         <dependency>
     		<groupId>io.swagger</groupId>
     		<artifactId>swagger-jersey2-jaxrs</artifactId>
@@ -298,6 +306,26 @@
                 </exclusion>
             </exclusions>
 		</dependency>
+        <dependency>
+            <groupId>org.glassfish.grizzly</groupId>
+            <artifactId>grizzly-http-server</artifactId>
+            <version>${grizzly.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>org.glassfish.grizzly</groupId>
+            <artifactId>grizzly-http-servlet</artifactId>
+            <version>${grizzly.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>org.glassfish.grizzly</groupId>
+            <artifactId>grizzly-http</artifactId>
+            <version>${grizzly.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>org.glassfish.grizzly</groupId>
+            <artifactId>grizzly-framework</artifactId>
+            <version>${grizzly.version}</version>
+        </dependency>
 		<dependency>
             <groupId>com.googlecode.libphonenumber</groupId>
             <artifactId>libphonenumber</artifactId>
@@ -333,7 +361,7 @@
             <groupId>org.apache.commons</groupId>
             <artifactId>commons-compress</artifactId>
             <!-- check https://github.com/sepinf-inc/IPED/issues/1068 when upgrading this -->
-            <version>1.27.1</version>
+            <version>1.28.0</version>
         </dependency>
         <dependency>
             <groupId>org.apache.tika</groupId>

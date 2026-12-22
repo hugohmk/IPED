@@ -635,8 +635,8 @@ public class Item implements IItem {
         }
 
         // block 1 (referenciado abaixo)
-        if (tmpFile == null && tis != null && tis.hasFile()) {
-            tmpFile = tis.getFile();
+        if (tmpFile == null) {
+            tmpFile = getFileOfTikaStream();
         }
 
         if (tmpFile != null) {
@@ -737,9 +737,8 @@ public class Item implements IItem {
             return IOUtil.getFile(this);
         }
         if (tmpFile == null) {
-            if (tis != null && tis.hasFile()) {
-                tmpFile = tis.getFile();
-            } else {
+            tmpFile = getFileOfTikaStream();
+            if (tmpFile == null) {
                 try (SeekableInputStream sis = getSeekableInputStream()) {
                     if (sis instanceof SeekableFileInputStream) {
                         File file = ((SeekableFileInputStream) sis).getFile();
@@ -774,6 +773,23 @@ public class Item implements IItem {
         return tmpFile;
     }
 
+    /**
+     * Returns the file of the last TikaInputStream of this item, or null if it has
+     * none. A stream cached on disk also says it has a file, which it creates by
+     * reading the rest of its source: that fails once the stream was closed, and
+     * then the item must be read again from its source.
+     */
+    private File getFileOfTikaStream() {
+        if (tis != null && tis.hasFile()) {
+            try {
+                return tis.getFile();
+            } catch (IOException e) {
+                LOGGER.debug("No file from the last stream of {}: {}", getPath(), e.toString());
+            }
+        }
+        return null;
+    }
+
     public void setTempFile(File tempFile) {
         tmpFile = tempFile;
     }
@@ -795,8 +811,8 @@ public class Item implements IItem {
             if (IOUtil.hasFile(this) && (file = IOUtil.getFile(this)).isFile()) {
                 tis = TikaInputStream.get(file.toPath());
             } else {
-                if (tmpFile == null && tis != null && tis.hasFile()) {
-                    tmpFile = tis.getFile();
+                if (tmpFile == null) {
+                    tmpFile = getFileOfTikaStream();
                 }
                 // reset tis, it may have been set (and consumed) by a previous call of this
                 // method

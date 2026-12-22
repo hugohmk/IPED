@@ -8,6 +8,7 @@ import static org.junit.Assert.assertTrue;
 import java.io.BufferedInputStream;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -17,16 +18,24 @@ import java.util.Arrays;
 import java.util.List;
 
 import org.apache.commons.io.IOUtils;
-import org.apache.tika.config.ServiceLoader;
-import org.apache.tika.detect.DefaultDetector;
+import org.apache.tika.config.loader.TikaJsonConfig;
+import org.apache.tika.config.loader.TikaLoader;
+import org.apache.tika.detect.CompositeDetector;
 import org.apache.tika.detect.Detector;
 import org.apache.tika.io.TikaInputStream;
 import org.apache.tika.metadata.Metadata;
 import org.apache.tika.mime.MediaType;
-import org.apache.tika.mime.MimeTypes;
+import org.apache.tika.parser.ParseContext;
 import org.junit.Test;
 
+import com.fasterxml.jackson.core.json.JsonReadFeature;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+
 public class OggDetectorTest {
+
+    private static final File PARSER_CONFIG = new File("../../iped-app/resources/config/conf/ParserConfig.json");
 
     private static byte[] getBytes(String name) throws IOException {
         try (InputStream in = Thread.currentThread().getContextClassLoader().getResourceAsStream(name)) {
@@ -49,22 +58,23 @@ public class OggDetectorTest {
     }
 
     /**
-     * Checks that the type of an Ogg file is the one the detector of
-     * vorbis-java-tika finds, without a temporary file, and that the stream is read
-     * again from its start.
+     * Checks that the type of an Ogg file is the one the detector of Tika finds,
+     * without a temporary file, and that the stream is read again from its start.
      *
      * @return the bytes read from the stream.
      */
     private static long check(byte[] bytes, String type, Detector detector) throws IOException {
         long[] read = { 0 };
         try (TikaInputStream tis = getStream(bytes, read)) {
-            // That one copies the stream to a temporary file
-            assertEquals(type, new org.gagravarr.tika.OggDetector().detect(tis, new Metadata()).toString());
-            assertTrue(tis.hasFile());
+            // That one reads the whole stream, copying it to a temporary file above 1 MB
+            assertEquals(type, new org.apache.tika.detect.ogg.OggDetector()
+                    .detect(tis, new Metadata(), new ParseContext()).toString());
+            assertEquals(bytes.length, read[0]);
+            assertEquals(bytes.length > 1 << 20, tis.hasFile());
         }
         read[0] = 0;
         try (TikaInputStream tis = getStream(bytes, read)) {
-            assertEquals(type, detector.detect(tis, new Metadata()).toString());
+            assertEquals(type, detector.detect(tis, new Metadata(), new ParseContext()).toString());
             assertFalse(tis.hasFile());
             assertArrayEquals(Arrays.copyOf(bytes, 64), IOUtils.toByteArray(tis, 64));
         }
@@ -109,22 +119,30 @@ public class OggDetectorTest {
     public void testNotOgg() throws IOException {
         byte[] bytes = "OggT is not an Ogg file".getBytes(StandardCharsets.US_ASCII);
         try (TikaInputStream tis = getStream(bytes, new long[1])) {
-            assertEquals(MediaType.OCTET_STREAM, new OggDetector().detect(tis, new Metadata()));
+            assertEquals(MediaType.OCTET_STREAM,
+                    new OggDetector().detect(tis, new Metadata(), new ParseContext()));
             assertArrayEquals(bytes, IOUtils.toByteArray(tis));
         }
-        assertEquals(MediaType.OCTET_STREAM, new OggDetector().detect(null, new Metadata()));
+        assertEquals(MediaType.OCTET_STREAM, new OggDetector().detect(null, new Metadata(), new ParseContext()));
     }
 
     /**
-     * Checks the detectors of the configuration, ParserConfig.xml: all but the one
-     * of vorbis-java-tika, which this one replaces.
+     * Checks the detectors of the configuration distributed with IPED,
+     * ParserConfig.json: all but the Ogg one of Tika, which this one replaces.
      */
     @Test
-    public void testDefaultDetector() throws IOException {
-        DefaultDetector detector = new DefaultDetector(MimeTypes.getDefaultMimeTypes(), new ServiceLoader(),
-                List.of(org.gagravarr.tika.OggDetector.class));
-        assertTrue(detector.getDetectors().stream().anyMatch(d -> d instanceof OggDetector));
-        assertFalse(detector.getDetectors().stream().anyMatch(d -> d instanceof org.gagravarr.tika.OggDetector));
+    public void testConfiguration() throws Exception {
+        ObjectMapper mapper = JsonMapper.builder().enable(JsonReadFeature.ALLOW_JAVA_COMMENTS).build();
+        ObjectNode config = mapper.createObjectNode();
+        config.set("detectors", mapper.readTree(PARSER_CONFIG).get("detectors"));
+        TikaJsonConfig jsonConfig = TikaJsonConfig.load(new ByteArrayInputStream(mapper.writeValueAsBytes(config)));
+        Detector detector = TikaLoader.load(jsonConfig, OggDetectorTest.class.getClassLoader()).loadDetectors();
+
+        List<Detector> detectors = ((CompositeDetector) detector).getDetectors();
+        assertTrue(detectors.stream().anyMatch(d -> d instanceof OggDetector));
+        assertTrue(detectors.stream().anyMatch(d -> d instanceof MP4Detector));
+        assertTrue(detectors.stream().anyMatch(d -> d instanceof org.apache.tika.detect.mkv.MatroskaDetector));
+        assertFalse(detectors.stream().anyMatch(d -> d instanceof org.apache.tika.detect.ogg.OggDetector));
         check(getBytes("test-files/test_audioOpus.opus"), "audio/opus", detector);
     }
 }
