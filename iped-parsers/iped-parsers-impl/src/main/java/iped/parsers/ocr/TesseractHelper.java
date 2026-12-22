@@ -380,13 +380,13 @@ public final class TesseractHelper {
 
         /**
          * Gets a helper and opens the document in it; in a new helper again if the
-         * helper ran out of memory, see {@link #recognizePage}.
+         * helper can't be used anymore, see {@link #recognizePage}.
          */
         private void open() throws IOException, TimeoutException {
             try {
                 openOnce();
             } catch (PdfException e) {
-                if (!isOutOfMemory(e)) {
+                if (!needsNewHelper(e)) {
                     throw e;
                 }
                 freshHelper = true;
@@ -421,8 +421,8 @@ public final class TesseractHelper {
                 helper = opening;
 
             } catch (PdfException e) {
-                // a helper out of memory is not reused
-                reusable = !isOutOfMemory(e);
+                // e.g. a helper out of memory is not reused
+                reusable = !needsNewHelper(e);
                 throw e;
 
             } catch (TimeoutException e) {
@@ -450,19 +450,20 @@ public final class TesseractHelper {
          * @return the result; a helper crash gives {@link Status#FAILED}
          * @throws PdfException
          *             if the page could not be rendered (in a new helper again if the
-         *             helper ran out of memory), or the document opened again in
-         *             another helper
+         *             helper can't be used anymore, e.g. out of memory), or the
+         *             document opened again in another helper
          */
         Result recognizePage(int page, String dataPath, String language, int pageSegMode, long timeoutMillis)
                 throws IOException, TimeoutException {
             try {
                 return recognizePageOnce(page, dataPath, language, pageSegMode, timeoutMillis);
             } catch (PdfException e) {
-                if (!isOutOfMemory(e) || helper != null) {
+                if (!needsNewHelper(e) || helper != null) {
                     throw e;
                 }
                 // The heap of a helper holds more than the page, unlike a process that
-                // converted only it: a new helper, with all its heap, renders the page
+                // converted only it: a new helper, with all its heap, renders the page.
+                // Or it can't use the fonts, see needsNewHelper
                 freshHelper = true;
                 return recognizePageOnce(page, dataPath, language, pageSegMode, timeoutMillis);
             }
@@ -506,8 +507,8 @@ public final class TesseractHelper {
                 return result;
 
             } catch (HelperErrorException | PdfException e) {
-                // the helper answered normally; one out of memory is not reused
-                reusable = !isOutOfMemory(e);
+                // the helper answered normally; e.g. one out of memory is not reused
+                reusable = !needsNewHelper(e);
                 if (e instanceof PdfException) {
                     throw e;
                 }
@@ -600,10 +601,18 @@ public final class TesseractHelper {
         }
     }
 
-    /** Whether a helper could not open a PDF or render a page as it ran out of heap. */
-    private static boolean isOutOfMemory(IOException e) {
-        return e instanceof PdfException && e.getMessage() != null
-                && e.getMessage().startsWith(OutOfMemoryError.class.getName());
+    /**
+     * Whether a helper could not open a PDF or render a page for a reason that a new
+     * helper may not have: it ran out of heap, or a class could not be initialized,
+     * which a process does not try again. The one of the fonts of PDFBox fails if
+     * the helper reads their cache while other processes write it, and all the next
+     * pages with fonts would fail in that helper.
+     */
+    private static boolean needsNewHelper(IOException e) {
+        String message = e instanceof PdfException ? e.getMessage() : null;
+        return message != null && (message.startsWith(OutOfMemoryError.class.getName())
+                || message.startsWith(ExceptionInInitializerError.class.getName())
+                || message.startsWith(NoClassDefFoundError.class.getName()));
     }
 
     /** An error answer: the helper is still in step and can be reused. */
@@ -909,6 +918,10 @@ public final class TesseractHelper {
         }
         if (testCommands) {
             cmd.add("-D" + TesseractServer.TEST_PROP + "=true");
+            String fontCache = System.getProperty("pdfbox.fontcache");
+            if (fontCache != null) {
+                cmd.add("-Dpdfbox.fontcache=" + fontCache);
+            }
         }
         cmd.addAll(ChildProcessArgs.tempDirArgs(tmp, env));
         // Leptonica reads JPEG and PNM images from memory through a temporary file on

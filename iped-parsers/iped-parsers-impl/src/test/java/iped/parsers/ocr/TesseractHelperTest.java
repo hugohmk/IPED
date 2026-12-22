@@ -21,6 +21,7 @@ import javax.imageio.ImageIO;
 
 import org.apache.commons.io.FileUtils;
 import org.apache.commons.lang3.SystemUtils;
+import org.apache.fontbox.util.autodetect.FontFileFinder;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.PDPageContentStream;
@@ -316,6 +317,46 @@ public class TesseractHelperTest {
             assertEquals(Status.OK, result.getStatus());
             assertTrue(result.getText(), result.getText().contains("SECOND PAGE TEXT"));
         } finally {
+            pdf.delete();
+        }
+    }
+
+    /**
+     * A helper that reads the font cache of PDFBox while other processes write it
+     * can't use fonts anymore: the next pages go to a new one.
+     */
+    @Test
+    public void testPdfFontsNotInitializedRetriedInNewHelper() throws Exception {
+        assumeTrue("no fonts installed", !new FontFileFinder().find().isEmpty());
+        File pdf = textPdf("FIRST PAGE TEXT", "SECOND PAGE TEXT", "THIRD PAGE TEXT");
+        File folder = Files.createTempDirectory("iped-font-cache").toFile();
+        File cache = new File(folder, ".pdfbox.cache");
+        // a font whose line is only partly written, zeros in the place of the rest
+        Files.write(cache.toPath(), "Arial|TTF||190\0\0|805|0|0|0|020b0604020202020204|arial.ttf|0|0\n"
+                .getBytes(StandardCharsets.US_ASCII));
+        TesseractHelper.shutdown();
+        System.setProperty("pdfbox.fontcache", folder.getAbsolutePath());
+        try (PdfSession session = TesseractHelper.openPdf(pdf, "pdfbox", 150, "fonts")) {
+            long started = TesseractHelper.getStartedCount();
+            try {
+                session.recognizePage(0, dataPath, "eng", 1, 0);
+                fail("rendered");
+            } catch (PdfException e) {
+                assertTrue(e.getMessage(), e.getMessage().startsWith(ExceptionInInitializerError.class.getName()));
+            }
+            // tried again in a new helper, which could not read the cache either
+            assertEquals(started + 1, TesseractHelper.getStartedCount());
+            assertTrue(cache.delete());
+            for (int page = 1; page < 3; page++) {
+                Result result = session.recognizePage(page, dataPath, "eng", 1, 0);
+                assertEquals(Status.OK, result.getStatus());
+                assertTrue(result.getText(), result.getText().contains(page == 1 ? "SECOND" : "THIRD"));
+            }
+            assertEquals(started + 2, TesseractHelper.getStartedCount());
+        } finally {
+            System.clearProperty("pdfbox.fontcache");
+            TesseractHelper.shutdown();
+            FileUtils.deleteDirectory(folder);
             pdf.delete();
         }
     }
