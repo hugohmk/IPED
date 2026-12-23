@@ -56,6 +56,7 @@ import iped.engine.CmdLineArgs;
 import iped.engine.config.AnalysisConfig;
 import iped.engine.config.Configuration;
 import iped.engine.config.ConfigurationManager;
+import iped.engine.config.HtmlReportTaskConfig;
 import iped.engine.config.IndexTaskConfig;
 import iped.engine.config.LocalConfig;
 import iped.engine.config.SplashScreenConfig;
@@ -69,12 +70,14 @@ import iped.engine.graph.GraphFileWriter;
 import iped.engine.graph.GraphService;
 import iped.engine.graph.GraphServiceFactoryImpl;
 import iped.engine.graph.GraphTask;
+import iped.engine.graph.GraphTaskConfig;
 import iped.engine.io.ParsingReader;
 import iped.engine.localization.Messages;
 import iped.engine.lucene.ConfiguredFSDirectory;
 import iped.engine.lucene.CustomIndexDeletionPolicy;
 import iped.engine.lucene.analysis.AnalyzerVersion;
 import iped.engine.lucene.analysis.AppAnalyzer;
+import iped.engine.preview.PreviewConstants;
 import iped.engine.preview.PreviewRepositoryManager;
 import iped.engine.search.IPEDSearcher;
 import iped.engine.search.IndexerSimilarity;
@@ -253,6 +256,8 @@ public class Manager {
 
         args = (CmdLineArgs) caseData.getCaseObject(CmdLineArgs.class.getName());
 
+        applyReportTypeArgs();
+
         prepareOutputFolder();
 
         if ((args.isContinue() || args.isRestart())) {
@@ -335,6 +340,23 @@ public class Manager {
         status.addSuccessfulEvidences(args);
         status.save();
 
+        if (isHtmlReportOnly()) {
+            deletePortableCaseFiles(output);
+        }
+
+    }
+
+    public boolean isHtmlReportOnly() {
+        return caseData.isIpedReport() && args.isNoPortableCase();
+    }
+
+    private void applyReportTypeArgs() {
+        if (caseData.isIpedReport() && (args.isNoHtmlReport() || args.isNoPortableCase())) {
+            ConfigurationManager.get().findObject(HtmlReportTaskConfig.class).setEnabled(!args.isNoHtmlReport());
+        }
+        if (isHtmlReportOnly()) {
+            ConfigurationManager.get().findObject(GraphTaskConfig.class).setEnabled(false);
+        }
     }
 
     private void closeItemProducers() {
@@ -892,35 +914,9 @@ public class Manager {
         }
 
         if (!args.isAppendIndex() && !args.isContinue() && !args.isRestart() && args.getEvidenceToRemove() == null) {
-            IOUtil.copyDirectory(new File(Configuration.getInstance().appRoot, "lib"), new File(output, "lib"), true); //$NON-NLS-1$ //$NON-NLS-2$
-            IOUtil.copyDirectory(new File(Configuration.getInstance().appRoot, "scripts"), new File(output, "scripts"), true); //$NON-NLS-1$ //$NON-NLS-2$
-            IOUtil.copyDirectory(new File(Configuration.getInstance().appRoot, "jre"), new File(output, "jre"), true); //$NON-NLS-1$ //$NON-NLS-2$
-            IOUtil.copyDirectory(new File(Configuration.getInstance().appRoot, iped.localization.Messages.BUNDLES_FOLDER),
-                    new File(output, iped.localization.Messages.BUNDLES_FOLDER), true); // $NON-NLS-1$ //$NON-NLS-2$
-
-            // Copy tools. For now, skip copying mplayer
-            File source = new File(Configuration.getInstance().appRoot, "tools");
-            for (File file : source.listFiles()) {
-                if (file.getName().equals("ffmpeg")) {
-                    copyFFmpeg(file, new File(output, "tools/ffmpeg"));
-                } else if (!file.getName().equals("mplayer")) {
-                    File dest = new File(output, "tools/" + file.getName());
-                    if (file.isDirectory()) {
-                        IOUtil.copyDirectory(file, dest); // $NON-NLS-1$ //$NON-NLS-2$
-                    } else {
-                        dest.getParentFile().mkdirs();
-                        IOUtil.copyFile(file, dest);
-                    }
-                }
+            if (!isHtmlReportOnly()) {
+                copyAppFiles();
             }
-
-            if (!analysisConfig.isEmbedLibreOffice()) {
-                new File(output, "tools/libreoffice.zip").delete(); //$NON-NLS-1$
-            }
-
-            IOUtil.copyDirectory(new File(Configuration.getInstance().appRoot, "help"), new File(output, "help")); //$NON-NLS-1$ //$NON-NLS-2$
-            IOUtil.copyDirectory(new File(Configuration.getInstance().appRoot, "htmlreport"), //$NON-NLS-1$
-                    new File(output, "htmlreport")); //$NON-NLS-1$
 
             // copy default configs
             File defaultProfile = new File(Configuration.getInstance().appRoot);
@@ -940,17 +936,6 @@ public class Manager {
                 File caseProfile = new File(Configuration.getInstance().appRoot, Configuration.CASE_PROFILE_DIR);
                 if (caseProfile.exists()) {
                     IOUtil.copyDirectory(caseProfile, new File(output, Configuration.CASE_PROFILE_DIR));
-                }
-            }
-
-            File binDir = new File(Configuration.getInstance().appRoot, "bin"); //$NON-NLS-1$
-            if (binDir.exists())
-                IOUtil.copyDirectory(binDir, output.getParentFile()); // $NON-NLS-1$
-            else {
-                // Copy only IPED Windows executable (#1698)
-                File exe = new File(new File(Configuration.getInstance().appRoot).getParentFile(), appWinExeFileName);
-                if (exe.exists()) {
-                    IOUtil.copyFile(exe, new File(output.getParentFile(), exe.getName()));
                 }
             }
         }
@@ -983,6 +968,61 @@ public class Manager {
                 IOUtil.copyFile(file, new File(dest, file.getName()));
             } else if (!file.getName().startsWith("linux") || SystemUtils.IS_OS_LINUX) {
                 IOUtil.copyDirectory(file, new File(dest, file.getName()));
+            }
+        }
+    }
+
+    private void copyAppFiles() throws IOException {
+        IOUtil.copyDirectory(new File(Configuration.getInstance().appRoot, "lib"), new File(output, "lib"), true);
+        IOUtil.copyDirectory(new File(Configuration.getInstance().appRoot, "scripts"), new File(output, "scripts"), true);
+        IOUtil.copyDirectory(new File(Configuration.getInstance().appRoot, "jre"), new File(output, "jre"), true);
+        IOUtil.copyDirectory(new File(Configuration.getInstance().appRoot, iped.localization.Messages.BUNDLES_FOLDER),
+                new File(output, iped.localization.Messages.BUNDLES_FOLDER), true);
+
+        // Copy tools. For now, skip copying mplayer
+        File source = new File(Configuration.getInstance().appRoot, "tools");
+        for (File file : source.listFiles()) {
+            if (file.getName().equals("ffmpeg")) {
+                copyFFmpeg(file, new File(output, "tools/ffmpeg"));
+            } else if (!file.getName().equals("mplayer")) {
+                File dest = new File(output, "tools/" + file.getName());
+                if (file.isDirectory()) {
+                    IOUtil.copyDirectory(file, dest);
+                } else {
+                    dest.getParentFile().mkdirs();
+                    IOUtil.copyFile(file, dest);
+                }
+            }
+        }
+
+        if (!analysisConfig.isEmbedLibreOffice()) {
+            new File(output, "tools/libreoffice.zip").delete();
+        }
+
+        IOUtil.copyDirectory(new File(Configuration.getInstance().appRoot, "help"), new File(output, "help"));
+        IOUtil.copyDirectory(new File(Configuration.getInstance().appRoot, "htmlreport"),
+                new File(output, "htmlreport"));
+
+        File binDir = new File(Configuration.getInstance().appRoot, "bin");
+        if (binDir.exists())
+            IOUtil.copyDirectory(binDir, output.getParentFile());
+        else {
+            // Copy only IPED Windows executable (#1698)
+            File exe = new File(new File(Configuration.getInstance().appRoot).getParentFile(), appWinExeFileName);
+            if (exe.exists()) {
+                IOUtil.copyFile(exe, new File(output.getParentFile(), exe.getName()));
+            }
+        }
+    }
+
+    static void deletePortableCaseFiles(File output) {
+        File[] files = output.listFiles();
+        if (files == null) {
+            return;
+        }
+        for (File file : files) {
+            if (!file.getName().equals(PreviewConstants.VIEW_FOLDER_NAME)) {
+                IOUtil.deleteDirectory(file);
             }
         }
     }
