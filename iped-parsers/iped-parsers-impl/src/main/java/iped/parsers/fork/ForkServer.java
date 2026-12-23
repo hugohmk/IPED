@@ -26,6 +26,7 @@ import java.io.OutputStream;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.net.URL;
+import java.util.Locale;
 
 import org.apache.tika.exception.TikaException;
 import org.apache.tika.io.TikaInputStream;
@@ -81,6 +82,9 @@ class ForkServer implements Runnable {
         // would change them
         ChildProcessArgs.decodeAllSystemProperties();
         System.setProperty(ForkParser.IN_FORK_SERVER_PROP, "true");
+
+        // same default locale as the parent process, set by LocaleConfig
+        Locale.setDefault(Locale.forLanguageTag("en"));
 
         long serverPulseMillis = Long.parseLong(args[0]);
         long serverParseTimeoutMillis = Long.parseLong(args[1]);
