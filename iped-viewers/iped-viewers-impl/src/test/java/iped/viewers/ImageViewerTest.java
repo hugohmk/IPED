@@ -42,13 +42,17 @@ public class ImageViewerTest {
      * @return an image with a black half and another one of a color.
      */
     private IStreamSource image(Color color) throws IOException {
+        return image(color, "png");
+    }
+
+    private IStreamSource image(Color color, String format) throws IOException {
         BufferedImage image = new BufferedImage(600, 400, BufferedImage.TYPE_INT_RGB);
         Graphics2D g = image.createGraphics();
         g.setColor(color);
         g.fillRect(300, 0, 300, 400);
         g.dispose();
         File file = folder.newFile();
-        ImageIO.write(image, "png", file);
+        assertTrue(ImageIO.write(image, format, file));
         return new FileContentSource(file);
     }
 
@@ -205,6 +209,28 @@ public class ImageViewerTest {
         busy.countDown();
         assertEquals("blurred yellow", getSeen(viewer));
         assertEquals(List.of("nothing"), seen);
+    }
+
+    /**
+     * They are loaded in another way, with the filters that are set before.
+     */
+    @Test
+    public void testTiffImages() throws Exception {
+        IStreamSource image = image(YELLOW, "tiff");
+        for (boolean blur : new boolean[] { false, true }) {
+            for (boolean gray : new boolean[] { false, true }) {
+                TiffViewer viewer = new TiffViewer();
+                SwingUtilities.invokeAndWait(() -> {
+                    viewer.setBlurFilter(blur);
+                    viewer.setGrayFilter(gray);
+                });
+                viewer.loadFile(image, null);
+                for (int i = 0; i < 1000 && viewer.imagePanel.getImage() == null; i++) {
+                    Thread.sleep(10);
+                }
+                assertEquals((blur ? "blurred " : "sharp ") + (gray ? "gray" : "yellow"), getSeen(viewer));
+            }
+        }
     }
 
     /**

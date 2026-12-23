@@ -338,7 +338,7 @@ public class ImageViewer extends AbstractViewer implements ActionListener {
      * @param original
      *            the loaded one, from which it was made.
      */
-    private void show(BufferedImage img, BufferedImage original) {
+    protected void show(BufferedImage img, BufferedImage original) {
         boolean blur = applyBlurFilter;
         boolean gray = applyGrayScale;
         if (img != null && blur) {
