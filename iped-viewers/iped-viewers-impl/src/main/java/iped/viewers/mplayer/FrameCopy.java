@@ -37,7 +37,7 @@ final class FrameCopy implements MediaPlayer.Listener {
     private final double startTime;
     private final boolean exact;
     private final Consumer<MediaPlayer.Frame> consumer;
-    private final MPlayerPlayer player;
+    private final MPlayerClient player;
     private final long startedAt = System.currentTimeMillis();
     private final AtomicBoolean told = new AtomicBoolean();
     // Of the MPlayer that is running: it may be started again. Null when it is over
@@ -54,7 +54,7 @@ final class FrameCopy implements MediaPlayer.Listener {
      * @param consumer
      *            called once, from another thread, with null if it could not be got.
      */
-    FrameCopy(MPlayerSetup setup, MPlayerPlayer.Launcher launcher, double time, double startTime, View view,
+    FrameCopy(MPlayerSetup setup, MPlayerClient.Launcher launcher, double time, double startTime, View view,
             VideoOutput shown, Consumer<MediaPlayer.Frame> consumer) {
         this.time = time;
         this.startTime = startTime;
@@ -62,7 +62,7 @@ final class FrameCopy implements MediaPlayer.Listener {
         exact = shown.isExact();
         Picture picture = shown.picture;
         VideoColors colors = shown.getColors();
-        player = new MPlayerPlayer(setup, this, launcher) {
+        player = new MPlayerClient(setup, this, launcher) {
             @Override
             VideoOutput createOutput(long windowId, VideoOutput.Player outputPlayer) {
                 try {

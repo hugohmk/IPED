@@ -60,9 +60,9 @@ import iped.viewers.mplayer.VideoShader.View;
  * of Linux uses the system FFmpeg), playlists and stream descriptions are not
  * given to MPlayer at all ({@link ManifestCheck}).
  */
-public class MPlayerPlayer implements MediaPlayer {
+public class MPlayerClient implements MediaPlayer {
 
-    private static final Logger LOGGER = LoggerFactory.getLogger(MPlayerPlayer.class);
+    private static final Logger LOGGER = LoggerFactory.getLogger(MPlayerClient.class);
 
     /**
      * Time between the queries of the time played, in milliseconds.
@@ -404,7 +404,7 @@ public class MPlayerPlayer implements MediaPlayer {
     private StartOptions lastOptions;
     private RawVideoIndex lastIndex;
 
-    public MPlayerPlayer(MPlayerSetup setup, Listener listener) {
+    public MPlayerClient(MPlayerSetup setup, Listener listener) {
         this(setup, listener, (args, handler) -> new MPlayerProcess(setup, args, handler));
     }
 
@@ -412,12 +412,12 @@ public class MPlayerPlayer implements MediaPlayer {
      * @param launcher
      *            starts MPlayer, another one in tests.
      */
-    MPlayerPlayer(MPlayerSetup setup, Listener listener, Launcher launcher) {
+    MPlayerClient(MPlayerSetup setup, Listener listener, Launcher launcher) {
         this.setup = setup;
         this.listener = listener;
         this.launcher = launcher;
         executor = Executors.newSingleThreadScheduledExecutor(r -> {
-            Thread thread = new Thread(r, "MPlayerPlayer");
+            Thread thread = new Thread(r, "MPlayerClient");
             thread.setDaemon(true);
             return thread;
         });
@@ -680,7 +680,7 @@ public class MPlayerPlayer implements MediaPlayer {
         }
 
         boolean isCurrent() {
-            return session == MPlayerPlayer.this.session && session.run == this;
+            return session == MPlayerClient.this.session && session.run == this;
         }
 
         /**
@@ -970,7 +970,7 @@ public class MPlayerPlayer implements MediaPlayer {
             } catch (IOException | RuntimeException e) {
                 LOGGER.debug("Header not read", e);
             }
-        }, "MPlayerPlayer-header");
+        }, "MPlayerClient-header");
         thread.setDaemon(true);
         thread.start();
         if (s.window == null) {

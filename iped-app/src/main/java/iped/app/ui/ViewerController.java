@@ -70,7 +70,7 @@ import iped.viewers.api.MessageNavigator;
 import iped.viewers.components.HitsTable;
 import iped.viewers.components.MediaPlayerPanel;
 import iped.viewers.components.MediaPlayerWindow;
-import iped.viewers.mplayer.MPlayerPlayer;
+import iped.viewers.mplayer.MPlayerClient;
 import iped.viewers.mplayer.MPlayerSetup;
 import iped.viewers.util.LibreOfficeFinder;
 
@@ -159,7 +159,7 @@ public class ViewerController {
         viewersRepository.addViewer(new TiffViewer());
         MPlayerSetup mplayer = MPlayerSetup.find(new File(Configuration.getInstance().appRoot));
         if (mplayer != null) {
-            Function<MediaPlayer.Listener, MediaPlayer> players = listener -> new MPlayerPlayer(mplayer, listener);
+            Function<MediaPlayer.Listener, MediaPlayer> players = listener -> new MPlayerClient(mplayer, listener);
             playerWindow = new MediaPlayerWindow(owner, players, ExternalFileOpen::open, this::copyOf);
             // Before the one of audio: some types of audio are children of types of video
             viewersRepository.addViewer(new VideoViewer(players, ExternalFileOpen::open, playerWindow));

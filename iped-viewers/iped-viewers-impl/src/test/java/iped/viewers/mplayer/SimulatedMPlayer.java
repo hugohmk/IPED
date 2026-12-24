@@ -12,7 +12,7 @@ import iped.viewers.mplayer.FrameSeekTest.Video;
  * "mplayer.c" and "command.c" of its source): in a pause, all but those that
  * begin with "pausing_keep_force" show another picture.
  */
-final class SimulatedMPlayer implements MPlayerPlayer.Instance {
+final class SimulatedMPlayer implements MPlayerClient.Instance {
 
     private static final String INSIDE_PAUSE = "pausing_keep_force ";
 
@@ -22,7 +22,7 @@ final class SimulatedMPlayer implements MPlayerPlayer.Instance {
     private final boolean hasSound;
     private final int damaged;
     private final List<String> args;
-    private final MPlayerPlayer.Handler handler;
+    private final MPlayerClient.Handler handler;
     private final BlockingDeque<String> commands = new LinkedBlockingDeque<>();
     private final Thread thread = new Thread(this::run, "SimulatedMPlayer");
 
@@ -46,7 +46,7 @@ final class SimulatedMPlayer implements MPlayerPlayer.Instance {
      *            number of the frame after a damaged part, which MPlayer takes for
      *            the end of the file, or -1.
      */
-    SimulatedMPlayer(Video video, boolean hasSound, int damaged, List<String> args, MPlayerPlayer.Handler handler) {
+    SimulatedMPlayer(Video video, boolean hasSound, int damaged, List<String> args, MPlayerClient.Handler handler) {
         this.video = video;
         this.hasSound = hasSound;
         this.damaged = damaged;

@@ -24,7 +24,7 @@ import org.slf4j.LoggerFactory;
  * An MPlayer process in slave mode: it gets commands in its standard input and
  * tells what happens in its output.
  */
-final class MPlayerProcess implements MPlayerPlayer.Instance {
+final class MPlayerProcess implements MPlayerClient.Instance {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(MPlayerProcess.class);
 
@@ -66,7 +66,7 @@ final class MPlayerProcess implements MPlayerPlayer.Instance {
     /**
      * Starts MPlayer.
      */
-    MPlayerProcess(MPlayerSetup setup, List<String> args, MPlayerPlayer.Handler handler) throws IOException {
+    MPlayerProcess(MPlayerSetup setup, List<String> args, MPlayerClient.Handler handler) throws IOException {
         if (ending) {
             throw new IOException("The application is ending");
         }
@@ -110,7 +110,7 @@ final class MPlayerProcess implements MPlayerPlayer.Instance {
         reader.start();
     }
 
-    private void read(MPlayerPlayer.Handler handler) {
+    private void read(MPlayerClient.Handler handler) {
         try (BufferedReader reader = new BufferedReader(
                 new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
             String line;
@@ -167,11 +167,11 @@ final class MPlayerProcess implements MPlayerPlayer.Instance {
     @Override
     public void send(String command) {
         if (process.isAlive()) {
-            int load = command.indexOf(MPlayerPlayer.LOAD_FILE);
+            int load = command.indexOf(MPlayerClient.LOAD_FILE);
             if (load >= 0) {
                 child.setOpening(true);
                 opening = true;
-                command += "\n" + filter.open(command.substring(load + MPlayerPlayer.LOAD_FILE.length()));
+                command += "\n" + filter.open(command.substring(load + MPlayerClient.LOAD_FILE.length()));
             }
             commands.add(command);
         }

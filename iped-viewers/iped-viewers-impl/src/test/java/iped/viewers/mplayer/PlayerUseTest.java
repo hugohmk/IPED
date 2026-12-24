@@ -13,7 +13,7 @@ import org.junit.Test;
 
 import iped.viewers.api.MediaPlayer.State;
 import iped.viewers.mplayer.FrameSeekTest.Video;
-import iped.viewers.mplayer.MPlayerPlayerTest.Events;
+import iped.viewers.mplayer.MPlayerClientTest.Events;
 
 /**
  * Whatever the user asks and when, soon the picture seen, the sound heard and
@@ -34,7 +34,7 @@ public class PlayerUseTest {
         final Random random;
         final Events events = new Events();
         final List<SimulatedMPlayer> started = new CopyOnWriteArrayList<>();
-        final MPlayerPlayer player;
+        final MPlayerClient player;
         final StringBuilder done = new StringBuilder();
 
         // What was asked. The time is NaN if it went on from there
@@ -48,7 +48,7 @@ public class PlayerUseTest {
             this.file = file;
             this.hasSound = hasSound;
             random = new Random(seed);
-            player = new MPlayerPlayer(MPlayerPlayerTest.SETUP, events, (args, handler) -> {
+            player = new MPlayerClient(MPlayerClientTest.SETUP, events, (args, handler) -> {
                 SimulatedMPlayer mplayer = new SimulatedMPlayer(video.get(), hasSound, damaged, args, handler);
                 started.add(mplayer);
                 return mplayer;
@@ -58,7 +58,7 @@ public class PlayerUseTest {
         void use() throws InterruptedException {
             state = random.nextBoolean() ? State.PLAYING : State.PAUSED;
             time = TIMES[random.nextInt(TIMES.length)];
-            player.open(MPlayerPlayerTest.SOURCE, "a.mp4", time, state == State.PLAYING, () -> 7);
+            player.open(MPlayerClientTest.SOURCE, "a.mp4", time, state == State.PLAYING, () -> 7);
             for (int i = 0; i < 14; i++) {
                 for (int n = random.nextInt(5); n >= 0; n--) {
                     ask();

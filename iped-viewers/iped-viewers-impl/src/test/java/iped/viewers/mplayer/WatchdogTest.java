@@ -114,16 +114,16 @@ public class WatchdogTest {
 
     // In the player, with an MPlayer that stops answering
 
-    private final class SilentMPlayer implements MPlayerPlayer.Instance {
+    private final class SilentMPlayer implements MPlayerClient.Instance {
         final List<String> args;
-        final MPlayerPlayer.Handler handler;
+        final MPlayerClient.Handler handler;
         final List<String> commands = Collections.synchronizedList(new ArrayList<>());
         volatile boolean answers = true;
         volatile boolean works;
         volatile boolean killed;
         private long work;
 
-        SilentMPlayer(List<String> args, MPlayerPlayer.Handler handler) {
+        SilentMPlayer(List<String> args, MPlayerClient.Handler handler) {
             this.args = args;
             this.handler = handler;
         }
@@ -237,7 +237,7 @@ public class WatchdogTest {
     private volatile Error startError;
     private final List<SilentMPlayer> started = Collections.synchronizedList(new ArrayList<>());
     private final Events events = new Events();
-    private final MPlayerPlayer player = new MPlayerPlayer(new MPlayerSetup("mplayer", null, true, List.of()), events,
+    private final MPlayerClient player = new MPlayerClient(new MPlayerSetup("mplayer", null, true, List.of()), events,
             (args, handler) -> {
                 if (startError != null) {
                     throw startError;

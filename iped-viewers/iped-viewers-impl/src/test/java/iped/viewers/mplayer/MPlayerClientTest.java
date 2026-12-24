@@ -43,7 +43,7 @@ import iped.viewers.localization.Messages;
 /**
  * Tests what is given to and taken from MPlayer, with fake MPlayer processes.
  */
-public class MPlayerPlayerTest {
+public class MPlayerClientTest {
 
     static final MPlayerSetup SETUP = new MPlayerSetup("mplayer", null, true, List.of(),
             new File("codecs.conf"));
@@ -53,14 +53,14 @@ public class MPlayerPlayerTest {
      * test makes it tell. It has a video of 25 frames per second, with a key frame
      * each 2 seconds, and seeks in it as MPlayer does.
      */
-    private final class FakeMPlayer implements MPlayerPlayer.Instance {
+    private final class FakeMPlayer implements MPlayerClient.Instance {
         static final double FRAME = 0.04;
         static final double KEY = 2;
         // Audio read ahead by the device
         static final double AUDIO_BUFFER = 1;
 
         final List<String> args;
-        final MPlayerPlayer.Handler handler;
+        final MPlayerClient.Handler handler;
         final List<String> commands = new ArrayList<>();
         // As they were sent: some at once
         final List<String> texts = new ArrayList<>();
@@ -101,7 +101,7 @@ public class MPlayerPlayerTest {
         boolean quitting;
         boolean killed;
 
-        FakeMPlayer(List<String> args, MPlayerPlayer.Handler handler) {
+        FakeMPlayer(List<String> args, MPlayerClient.Handler handler) {
             this.args = args;
             this.handler = handler;
             volume = Double.parseDouble(args.get(args.indexOf("-volume") + 1));
@@ -438,7 +438,7 @@ public class MPlayerPlayerTest {
     // If they show nothing after a seek
     private volatile boolean seeksLost;
     private final Events events = new Events();
-    private final MPlayerPlayer player = new MPlayerPlayer(SETUP, events, (args, handler) -> {
+    private final MPlayerClient player = new MPlayerClient(SETUP, events, (args, handler) -> {
         FakeMPlayer fake = new FakeMPlayer(args, handler);
         synchronized (started) {
             started.add(fake);
@@ -1291,7 +1291,7 @@ public class MPlayerPlayerTest {
     }
 
     private static String format(double value) {
-        return MPlayerPlayer.format(value);
+        return MPlayerClient.format(value);
     }
 
     /**
@@ -1776,7 +1776,7 @@ public class MPlayerPlayerTest {
         mplayer.time = 20;
         waitFor(() -> events.time == 20);
         mplayer.tell("EOF code: 1");
-        int tries = MPlayerPlayer.SKIPS.length;
+        int tries = MPlayerClient.SKIPS.length;
         for (int i = 1; i <= tries; i++) {
             startAgain(i).tell("EOF code: 1");
         }
@@ -1898,9 +1898,9 @@ public class MPlayerPlayerTest {
         mplayer.tell("[mpeg4 @ 00007ff733941360][avi @ 0x7ff7337c2460] ANS_time_pos=12.480000");
         waitFor(() -> events.time == 12.48);
         // But not in other texts, e.g. the metadata of the file
-        assertEquals("[title] ANS_time_pos=5", MPlayerPlayer.withoutPrefix("[title] ANS_time_pos=5"));
+        assertEquals("[title] ANS_time_pos=5", MPlayerClient.withoutPrefix("[title] ANS_time_pos=5"));
         assertEquals("[mpeg4 @ 00007ff733941360]Error at MB: 60",
-                MPlayerPlayer.withoutPrefix("[mpeg4 @ 00007ff733941360]Error at MB: 60"));
+                MPlayerClient.withoutPrefix("[mpeg4 @ 00007ff733941360]Error at MB: 60"));
         mplayer.tell("ANS_time_pos=57.96", "[mpeg4 @ 00007ff733941360]EOF code: 1  ");
         waitFor(() -> events.state == State.ENDED);
     }
@@ -2092,7 +2092,7 @@ public class MPlayerPlayerTest {
     @Test
     public void testOnlyHeader() throws Exception {
         player.open(SOURCE, "a.mp4", 0, true, () -> 7);
-        int starts = 3 + MPlayerPlayer.SKIPS.length;
+        int starts = 3 + MPlayerClient.SKIPS.length;
         for (int i = 0; i < starts; i++) {
             FakeMPlayer mplayer = process(i);
             waitFor(() -> mplayer.url() != null);
@@ -2170,7 +2170,7 @@ public class MPlayerPlayerTest {
     }
 
     private static boolean isReadingHeader() {
-        return Thread.getAllStackTraces().keySet().stream().anyMatch(t -> t.getName().equals("MPlayerPlayer-header"));
+        return Thread.getAllStackTraces().keySet().stream().anyMatch(t -> t.getName().equals("MPlayerClient-header"));
     }
 
     /**
@@ -2660,7 +2660,7 @@ public class MPlayerPlayerTest {
     @Test
     public void testNoPicturesNorSound() throws Exception {
         startWithoutPictures();
-        int starts = 4 + MPlayerPlayer.SKIPS.length;
+        int starts = 4 + MPlayerClient.SKIPS.length;
         for (int i = 3; i < starts; i++) {
             startAgain(i).tell("[aac @ 00007ff733941360]Error decoding AAC frame header.", "EOF code: 1");
         }
@@ -3801,18 +3801,18 @@ public class MPlayerPlayerTest {
 
     @Test
     public void testMessage() {
-        assertNull(MPlayerPlayer.getMessage(List.of()));
+        assertNull(MPlayerClient.getMessage(List.of()));
         assertEquals("[mov,mp4,m4a,3gp,3g2,mj2] moov atom not found\nError while decoding frame!",
-                MPlayerPlayer.getMessage(List.of("[mov,mp4,m4a,3gp,3g2,mj2 @ 00007ff633b22460]moov atom not found",
+                MPlayerClient.getMessage(List.of("[mov,mp4,m4a,3gp,3g2,mj2 @ 00007ff633b22460]moov atom not found",
                         "LAVF_header: av_open_input_stream() failed", "Error while decoding frame!",
                         "[mov,mp4,m4a,3gp,3g2,mj2 @ 00007ff633b23000]moov atom not found",
                         "nop_streaming_read error : No error")));
-        assertNull(MPlayerPlayer.getMessage(List.of("LAVF_header: av_open_input_stream() failed")));
+        assertNull(MPlayerClient.getMessage(List.of("LAVF_header: av_open_input_stream() failed")));
     }
 
     @Test
     public void testFormat() {
-        assertEquals("12.500", MPlayerPlayer.format(12.5));
-        assertEquals("0.333", MPlayerPlayer.format(1 / 3.0));
+        assertEquals("12.500", MPlayerClient.format(12.5));
+        assertEquals("0.333", MPlayerClient.format(1 / 3.0));
     }
 }

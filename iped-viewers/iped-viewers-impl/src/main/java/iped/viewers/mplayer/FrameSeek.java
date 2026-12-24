@@ -1084,7 +1084,7 @@ final class FrameSeek {
         stage = Stage.SEEK;
         forward = mode == 2;
         askedAt = memory.clock.getAsLong();
-        String command = "pausing_keep seek " + MPlayerPlayer.format(to) + " " + mode;
+        String command = "pausing_keep seek " + MPlayerClient.format(to) + " " + mode;
         // Until the first one it may be playing
         answers = seeks == 1 ? 2 : 1;
         return seeks == 1 ? List.of(QUERY, command, QUERY) : List.of(command, QUERY);

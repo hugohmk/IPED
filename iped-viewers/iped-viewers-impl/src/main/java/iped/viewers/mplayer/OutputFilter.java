@@ -135,7 +135,7 @@ final class OutputFilter {
             asked = opening;
             return List.of();
         }
-        String text = MPlayerPlayer.withoutPrefix(line);
+        String text = MPlayerClient.withoutPrefix(line);
         if (error && text.startsWith("ANS_ERROR")) {
             error = false;
             return List.of();
@@ -226,7 +226,7 @@ final class OutputFilter {
                 outputFailure = null;
             }
         }
-        return isExpected(text) || text.startsWith(MPlayerPlayer.PICTURE) || OpenGlOutput.isFailure(text) || isAllowed()
+        return isExpected(text) || text.startsWith(MPlayerClient.PICTURE) || OpenGlOutput.isFailure(text) || isAllowed()
                 ? List.of(line)
                 : List.of();
     }
@@ -239,7 +239,7 @@ final class OutputFilter {
                 || text.startsWith("Starting playback") || text.startsWith("Video: no ")
                 || text.startsWith("Audio: no ") || text.startsWith("Could not open/initialize audio device")
                 || text.contains(OUTPUT)
-                || text.startsWith(MPlayerPlayer.NO_PICTURES_AHEAD) || text.contains(MPlayerPlayer.PICTURE)
+                || text.startsWith(MPlayerClient.NO_PICTURES_AHEAD) || text.contains(MPlayerClient.PICTURE)
                 || StartOptions.isReason(text);
     }
 
